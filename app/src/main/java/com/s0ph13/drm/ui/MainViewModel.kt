@@ -6,6 +6,7 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.s0ph13.drm.App
+import com.s0ph13.drm.data.AppTheme
 import com.s0ph13.drm.data.DownloadItem
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -24,6 +25,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Tree Uri of the chosen download folder, or null for the default location. */
     val downloadFolder: StateFlow<String?> get() = container.settings.downloadTreeUri
+
+    val theme: StateFlow<AppTheme> get() = container.settings.theme
+
+    fun setTheme(theme: AppTheme) = container.settings.setTheme(theme)
 
     fun setDownloadFolder(uri: Uri) {
         val resolver = container.contentResolver

@@ -8,6 +8,8 @@ import com.s0ph13.drm.data.AppDatabase
 import com.s0ph13.drm.data.AppSettings
 import com.s0ph13.drm.data.MIGRATION_1_2
 import com.s0ph13.drm.data.MIGRATION_2_3
+import com.s0ph13.drm.data.MIGRATION_3_4
+import com.s0ph13.drm.data.MIGRATION_4_5
 import com.s0ph13.drm.download.DownloadEngine
 import com.s0ph13.drm.download.DownloadService
 
@@ -22,7 +24,7 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         db = Room.databaseBuilder(this, AppDatabase::class.java, "downloads.db")
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
             .build()
         settings = AppSettings(this)
         engine = DownloadEngine(this, db.dao(), settings)

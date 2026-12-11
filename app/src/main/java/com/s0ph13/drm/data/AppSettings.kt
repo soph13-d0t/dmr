@@ -7,15 +7,20 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+/** UI theme. [AMOLED] uses a pure black background for OLED panels. */
+enum class AppTheme { SYSTEM, LIGHT, AMOLED }
+
 /**
- * User preferences. Currently just the download folder, stored as a Storage Access Framework
- * tree Uri (`content://.../tree/...`). `null` means the default location.
+ * User preferences: the download folder (a Storage Access Framework tree Uri,
+ * `content://.../tree/...`, where `null` means the default location) and the UI theme.
  */
 class AppSettings(context: Context) {
     private val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
     private val _downloadTreeUri = MutableStateFlow(prefs.getString(KEY_TREE_URI, null))
+    private val _theme = MutableStateFlow(readTheme())
 
     val downloadTreeUri: StateFlow<String?> = _downloadTreeUri.asStateFlow()
+    val theme: StateFlow<AppTheme> = _theme.asStateFlow()
 
     fun setDownloadTreeUri(uri: String?) {
         prefs.edit().apply {
@@ -24,8 +29,19 @@ class AppSettings(context: Context) {
         _downloadTreeUri.value = uri
     }
 
+    fun setTheme(theme: AppTheme) {
+        prefs.edit().putString(KEY_THEME, theme.name).apply()
+        _theme.value = theme
+    }
+
+    private fun readTheme(): AppTheme {
+        val name = prefs.getString(KEY_THEME, null) ?: return AppTheme.SYSTEM
+        return AppTheme.entries.firstOrNull { it.name == name } ?: AppTheme.SYSTEM
+    }
+
     private companion object {
         const val KEY_TREE_URI = "download_tree_uri"
+        const val KEY_THEME = "theme"
     }
 }
 

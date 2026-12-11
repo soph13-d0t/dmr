@@ -2,6 +2,8 @@ package com.s0ph13.drm.download
 
 import android.content.ContentValues
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -38,6 +40,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.OutputStream
+import java.net.ProtocolException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
@@ -53,6 +56,8 @@ class DownloadEngine(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val jobs = ConcurrentHashMap<Long, Job>()
     private val limiter = Semaphore(MAX_PARALLEL)
+    private val nameLock = Any()
+    private var monitoring = false
 
     private val _speeds = MutableStateFlow<Map<Long, Long>>(emptyMap())
 
@@ -63,20 +68,45 @@ class DownloadEngine(
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .followRedirects(true)
+        .addNetworkInterceptor(CleartextRedirectInterceptor())
         .build()
 
     fun recoverInterrupted() {
-        scope.launch { dao.pauseInterrupted() }
+        scope.launch {
+            dao.pauseInterrupted()
+            startNetworkMonitoring()
+        }
+    }
+
+    /** Retries downloads whose last failure was a network error. */
+    fun retryPending() {
+        scope.launch { dao.retryable().forEach { start(it.id) } }
+    }
+
+    private fun startNetworkMonitoring() {
+        if (monitoring) return
+        monitoring = true
+        val manager = context.getSystemService(ConnectivityManager::class.java) ?: return
+        manager.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) = retryPending()
+        })
     }
 
     suspend fun enqueue(url: String, requestedName: String?): Long {
-        val name = sanitize(requestedName?.takeIf { it.isNotBlank() } ?: guessFileName(url))
+        val explicitName = requestedName?.takeIf { it.isNotBlank() }
+        val name = FileNameSanitizer.sanitize(explicitName ?: guessFileName(url))
         val dir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
         dir.mkdirs()
-        val file = uniqueFile(dir, name)
-        file.createNewFile() // reserve the name
+        val file = synchronized(nameLock) {
+            uniqueFile(dir, name).apply { createNewFile() } // reserve the name
+        }
         val id = dao.insert(
-            DownloadItem(url = url, fileName = file.name, filePath = file.absolutePath)
+            DownloadItem(
+                url = url,
+                fileName = file.name,
+                filePath = file.absolutePath,
+                nameLocked = explicitName != null
+            )
         )
         start(id)
         return id
@@ -89,6 +119,7 @@ class DownloadEngine(
         if (previous?.isActive == true) return
         jobs[id] = scope.launch {
             previous?.join() // let a cancelled run finish releasing the file first
+            dao.clearRetryOnReconnect(id)
             dao.updateStatus(id, Status.QUEUED, null)
             DownloadService.start(context)
             limiter.withPermit { download(id) }
@@ -129,8 +160,15 @@ class DownloadEngine(
             }
         } catch (e: CancellationException) {
             throw e
+        } catch (e: PermanentDownloadException) {
+            dao.fail(id, e.message ?: e.javaClass.simpleName, retryOnReconnect = false)
+        } catch (e: ProtocolException) {
+            dao.fail(id, e.message ?: e.javaClass.simpleName, retryOnReconnect = false)
+        } catch (e: IOException) {
+            // Network problems are worth retrying once connectivity returns.
+            dao.fail(id, e.message ?: e.javaClass.simpleName, retryOnReconnect = true)
         } catch (e: Exception) {
-            dao.updateStatus(id, Status.FAILED, e.message ?: e.javaClass.simpleName)
+            dao.fail(id, e.message ?: e.javaClass.simpleName, retryOnReconnect = false)
         } finally {
             _speeds.update { it - id }
         }
@@ -139,8 +177,14 @@ class DownloadEngine(
     /** Returns false if the partial file no longer matches the server's copy and must be restarted. */
     private suspend fun transfer(id: Long, item: DownloadItem, file: File, resume: Boolean): Boolean {
         var offset = if (resume && file.exists()) file.length() else 0L
+        val initialUrl = item.url.toHttpUrlOrNull()
+            ?: throw PermanentDownloadException("Invalid URL")
         val request = Request.Builder()
-            .url(item.url)
+            .url(initialUrl)
+            .tag(
+                CleartextRedirectInterceptor.Origin::class.java,
+                CleartextRedirectInterceptor.Origin(initialUrl.scheme)
+            )
             .apply {
                 if (offset > 0) {
                     header("Range", "bytes=$offset-")
@@ -159,9 +203,9 @@ class DownloadEngine(
                 }
                 file.delete()
                 file.createNewFile()
-                throw IOException("Partial file no longer matches the server; restarting. Tap Retry.")
+                throw PermanentDownloadException("Partial file no longer matches the server; restarting. Tap Retry.")
             }
-            if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
+            if (!response.isSuccessful) throw PermanentDownloadException("HTTP ${response.code}")
 
             val append = response.code == 206
             if (append && !validatorsMatch(item, response)) return false
@@ -170,7 +214,9 @@ class DownloadEngine(
                 dao.updateValidators(id, response.header("ETag"), response.header("Last-Modified"))
             }
 
-            val body = response.body ?: throw IOException("Empty response")
+            val (target, displayName) = applyFileName(id, item, file, response)
+
+            val body = response.body ?: throw PermanentDownloadException("Empty response")
             val length = body.contentLength()
             val total = if (length >= 0) length + offset else -1L
             var done = offset
@@ -178,7 +224,7 @@ class DownloadEngine(
 
             val startedAt = SystemClock.elapsedRealtime()
             val tracker = SpeedTracker(startedAt, done)
-            FileOutputStream(file, append).use { out ->
+            FileOutputStream(target, append).use { out ->
                 body.byteStream().use { input ->
                     val buffer = ByteArray(BUFFER_SIZE)
                     var lastReport = startedAt
@@ -199,9 +245,46 @@ class DownloadEngine(
                 }
             }
             if (total > 0 && done != total) throw IOException("Incomplete download")
-            finish(id, file, done, item.fileName)
+            finish(id, target, done, displayName)
         }
         return true
+    }
+
+    /**
+     * Picks the final file name unless the user supplied one: the `Content-Disposition`
+     * name when present, otherwise the current name with an extension inferred from
+     * `Content-Type` if it has none. Returns the file to write to and the name to show/publish.
+     */
+    private suspend fun applyFileName(
+        id: Long,
+        item: DownloadItem,
+        file: File,
+        response: Response
+    ): Pair<File, String> {
+        if (item.nameLocked) return file to item.fileName
+        val serverName = ContentDisposition.fileName(response.header("Content-Disposition"))
+        if (serverName != null) return rename(id, item, file, FileNameSanitizer.sanitize(serverName))
+        if (file.extension.isNotEmpty()) return file to item.fileName
+        val extension = ContentType.extension(response.header("Content-Type")) {
+            MimeTypeMap.getSingleton().getExtensionFromMimeType(it)
+        } ?: return file to item.fileName
+        return rename(id, item, file, FileNameSanitizer.sanitize("${item.fileName}.$extension"))
+    }
+
+    private suspend fun rename(
+        id: Long,
+        item: DownloadItem,
+        file: File,
+        name: String
+    ): Pair<File, String> {
+        if (name == item.fileName) return file to item.fileName
+        val dir = file.parentFile ?: return file to item.fileName
+        val target = synchronized(nameLock) {
+            val candidate = uniqueFile(dir, name, except = file)
+            candidate.takeIf { file.renameTo(it) }
+        } ?: return file to item.fileName
+        dao.updateFileName(id, target.name, target.absolutePath)
+        return target to target.name
     }
 
     /** If-Range only accepts a strong ETag or a Last-Modified date, never a weak (W/) ETag. */
@@ -324,21 +407,22 @@ class DownloadEngine(
         return last ?: "download_${System.currentTimeMillis()}"
     }
 
-    private fun sanitize(name: String): String =
-        name.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim().ifEmpty { "download" }
-
-    private fun uniqueFile(dir: File, name: String): File {
+    private fun uniqueFile(dir: File, name: String, except: File? = null): File {
+        fun free(file: File) = !file.exists() || file.absolutePath == except?.absolutePath
         var candidate = File(dir, name)
-        if (!candidate.exists()) return candidate
+        if (free(candidate)) return candidate
         val base = candidate.nameWithoutExtension
         val ext = candidate.extension.let { if (it.isEmpty()) "" else ".$it" }
         var i = 1
-        while (candidate.exists()) {
+        while (!free(candidate)) {
             candidate = File(dir, "$base ($i)$ext")
             i++
         }
         return candidate
     }
+
+    /** A failure that retrying won't fix, e.g. an HTTP error or a stale partial file. */
+    private class PermanentDownloadException(message: String) : IOException(message)
 
     private companion object {
         const val MAX_PARALLEL = 3
