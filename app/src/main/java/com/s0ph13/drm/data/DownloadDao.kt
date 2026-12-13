@@ -49,6 +49,9 @@ interface DownloadDao {
     @Query("UPDATE downloads SET status = 'PAUSED' WHERE id = :id AND status IN ('QUEUED','DOWNLOADING')")
     suspend fun pause(id: Long)
 
+    @Query("SELECT id FROM downloads WHERE status IN ('QUEUED','DOWNLOADING')")
+    suspend fun interruptedIds(): List<Long>
+
     /** Called on app start: anything left "running" belongs to a dead process. */
     @Query("UPDATE downloads SET status = 'PAUSED' WHERE status IN ('QUEUED','DOWNLOADING')")
     suspend fun pauseInterrupted()

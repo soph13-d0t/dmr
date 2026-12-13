@@ -6,10 +6,12 @@ A small, modern download manager for Android.
 - Resumable downloads (HTTP `Range`) validated with `If-Range` / `ETag` / `Last-Modified`; state lives in Room, so downloads survive app restarts
 - Up to 3 parallel downloads, the rest queue
 - Pause / resume / retry / cancel / delete
+- Resumes downloads that were interrupted when the app last closed (on by default; toggle in Settings)
 - Automatically retries downloads interrupted by a network drop when connectivity returns
 - Live speed and ETA per download and in the notification (smoothed with an exponential moving average)
 - Foreground service with an aggregate progress notification
 - Share a link from any app into the manager
+- Handle `http`/`https` links: pick drm in the link "Open with" chooser to open the Add dialog prefilled
 - Warns and asks for confirmation before downloading over plain HTTP
 - Uses the server's file name from `Content-Disposition` when you don't type one (including RFC 5987 `filename*`), otherwise infers the extension from `Content-Type`; a name you type is kept
 - Choose the download folder (gear icon): any folder via the system picker, or the default
