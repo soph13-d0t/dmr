@@ -8,10 +8,38 @@ import androidx.lifecycle.viewModelScope
 import com.s0ph13.drm.App
 import com.s0ph13.drm.data.AppTheme
 import com.s0ph13.drm.data.DownloadItem
+import com.s0ph13.drm.data.Status
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+
+enum class DownloadFilter(val label: String) {
+    ALL("All"),
+    ACTIVE("Active"),
+    PAUSED("Paused"),
+    COMPLETED("Completed"),
+    FAILED("Failed")
+}
+
+fun List<DownloadItem>.filterDownloads(query: String, filter: DownloadFilter): List<DownloadItem> {
+    val needle = query.trim().lowercase()
+    return filter { item ->
+        val matchesQuery = needle.isEmpty() ||
+            item.fileName.lowercase().contains(needle) ||
+            item.url.lowercase().contains(needle)
+        val matchesFilter = when (filter) {
+            DownloadFilter.ALL -> true
+            DownloadFilter.ACTIVE -> item.status == Status.QUEUED || item.status == Status.DOWNLOADING
+            DownloadFilter.PAUSED -> item.status == Status.PAUSED
+            DownloadFilter.COMPLETED -> item.status == Status.COMPLETED
+            DownloadFilter.FAILED -> item.status == Status.FAILED
+        }
+        matchesQuery && matchesFilter
+    }
+}
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val container = app as App
@@ -19,6 +47,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     val downloads: StateFlow<List<DownloadItem>> = container.db.dao().observeAll()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    private val _searchQuery = MutableStateFlow("")
+    val searchQuery: StateFlow<String> = _searchQuery
+    private val _downloadFilter = MutableStateFlow(DownloadFilter.ALL)
+    val downloadFilter: StateFlow<DownloadFilter> = _downloadFilter
+    val filteredDownloads: StateFlow<List<DownloadItem>> =
+        combine(downloads, searchQuery, downloadFilter) { items, query, filter ->
+            items.filterDownloads(query, filter)
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     /** Live bytes/second per running download id. */
     val speeds: StateFlow<Map<Long, Long>> get() = engine.speeds
@@ -34,6 +70,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun setTheme(theme: AppTheme) = container.settings.setTheme(theme)
 
     fun setAutoResume(enabled: Boolean) = container.settings.setAutoResume(enabled)
+    fun setSearchQuery(query: String) {
+        _searchQuery.value = query
+    }
+    fun setDownloadFilter(filter: DownloadFilter) {
+        _downloadFilter.value = filter
+    }
 
     fun setDownloadFolder(uri: Uri) {
         val resolver = container.contentResolver

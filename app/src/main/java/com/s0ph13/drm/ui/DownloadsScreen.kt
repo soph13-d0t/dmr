@@ -20,8 +20,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -73,6 +75,9 @@ fun DownloadsScreen(
     onPrefillConsumed: () -> Unit
 ) {
     val items by vm.downloads.collectAsStateWithLifecycle()
+    val filteredItems by vm.filteredDownloads.collectAsStateWithLifecycle()
+    val searchQuery by vm.searchQuery.collectAsStateWithLifecycle()
+    val downloadFilter by vm.downloadFilter.collectAsStateWithLifecycle()
     val speeds by vm.speeds.collectAsStateWithLifecycle()
     val folder by vm.downloadFolder.collectAsStateWithLifecycle()
     val theme by vm.theme.collectAsStateWithLifecycle()
@@ -100,25 +105,55 @@ fun DownloadsScreen(
             }
         }
     ) { padding ->
-        if (items.isEmpty()) {
-            Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
-                Text("No downloads yet. Tap + or share a link to this app.")
-            }
-        } else {
-            LazyColumn(
-                modifier = Modifier.padding(padding),
-                contentPadding = PaddingValues(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+        Column(Modifier.fillMaxSize().padding(padding)) {
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = vm::setSearchQuery,
+                label = { Text("Search downloads") },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp)
+                    .padding(top = 8.dp)
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(items, key = { it.id }) { item ->
-                    DownloadRow(
-                        item = item,
-                        speedBps = speeds[item.id],
-                        onPause = { vm.pause(item.id) },
-                        onResume = { vm.resume(item.id) },
-                        onRemove = { vm.remove(item.id) },
-                        onOpen = { openFile(context, item) }
+                DownloadFilter.entries.forEach { filter ->
+                    FilterChip(
+                        selected = downloadFilter == filter,
+                        onClick = { vm.setDownloadFilter(filter) },
+                        label = { Text(filter.label) }
                     )
+                }
+            }
+
+            if (filteredItems.isEmpty()) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(
+                        if (items.isEmpty()) "No downloads yet. Tap + or share a link to this app."
+                        else "No downloads match your search."
+                    )
+                }
+            } else {
+                LazyColumn(
+                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(filteredItems, key = { it.id }) { item ->
+                        DownloadRow(
+                            item = item,
+                            speedBps = speeds[item.id],
+                            onPause = { vm.pause(item.id) },
+                            onResume = { vm.resume(item.id) },
+                            onRemove = { vm.remove(item.id) },
+                            onOpen = { openFile(context, item) }
+                        )
+                    }
                 }
             }
         }
