@@ -38,6 +38,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -75,6 +76,7 @@ fun DownloadsScreen(
     val speeds by vm.speeds.collectAsStateWithLifecycle()
     val folder by vm.downloadFolder.collectAsStateWithLifecycle()
     val theme by vm.theme.collectAsStateWithLifecycle()
+    val autoResume by vm.autoResume.collectAsStateWithLifecycle()
     var showAdd by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     val context = LocalContext.current
@@ -126,7 +128,9 @@ fun DownloadsScreen(
         SettingsDialog(
             theme = theme,
             folder = folder,
+            autoResume = autoResume,
             onThemeChange = vm::setTheme,
+            onAutoResumeChange = vm::setAutoResume,
             onChoose = { vm.setDownloadFolder(it); showSettings = false },
             onReset = { vm.resetDownloadFolder(); showSettings = false },
             onDismiss = { showSettings = false }
@@ -151,7 +155,9 @@ fun DownloadsScreen(
 private fun SettingsDialog(
     theme: AppTheme,
     folder: String?,
+    autoResume: Boolean,
     onThemeChange: (AppTheme) -> Unit,
+    onAutoResumeChange: (Boolean) -> Unit,
     onChoose: (Uri) -> Unit,
     onReset: () -> Unit,
     onDismiss: () -> Unit
@@ -177,6 +183,17 @@ private fun SettingsDialog(
                             label = { Text(option.label()) }
                         )
                     }
+                }
+                HorizontalDivider()
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Resume on app start", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "Continue downloads that were interrupted when the app last closed.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    Switch(checked = autoResume, onCheckedChange = onAutoResumeChange)
                 }
                 HorizontalDivider()
                 Text("Download location", style = MaterialTheme.typography.titleSmall)

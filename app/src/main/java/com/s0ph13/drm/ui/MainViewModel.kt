@@ -28,7 +28,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     val theme: StateFlow<AppTheme> get() = container.settings.theme
 
+    /** Whether downloads interrupted by a previous run resume automatically on app start. */
+    val autoResume: StateFlow<Boolean> get() = container.settings.autoResume
+
     fun setTheme(theme: AppTheme) = container.settings.setTheme(theme)
+
+    fun setAutoResume(enabled: Boolean) = container.settings.setAutoResume(enabled)
 
     fun setDownloadFolder(uri: Uri) {
         val resolver = container.contentResolver

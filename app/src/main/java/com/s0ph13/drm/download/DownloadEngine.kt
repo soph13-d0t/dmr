@@ -73,7 +73,9 @@ class DownloadEngine(
 
     fun recoverInterrupted() {
         scope.launch {
+            val interrupted = dao.interruptedIds()
             dao.pauseInterrupted()
+            if (settings.autoResume.value) interrupted.forEach { start(it) }
             startNetworkMonitoring()
         }
     }

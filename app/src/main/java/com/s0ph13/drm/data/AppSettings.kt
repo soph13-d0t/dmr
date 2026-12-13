@@ -12,15 +12,20 @@ enum class AppTheme { SYSTEM, LIGHT, AMOLED }
 
 /**
  * User preferences: the download folder (a Storage Access Framework tree Uri,
- * `content://.../tree/...`, where `null` means the default location) and the UI theme.
+ * `content://.../tree/...`, where `null` means the default location), the UI theme,
+ * and whether to resume interrupted downloads when the app starts.
  */
 class AppSettings(context: Context) {
     private val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
     private val _downloadTreeUri = MutableStateFlow(prefs.getString(KEY_TREE_URI, null))
     private val _theme = MutableStateFlow(readTheme())
+    private val _autoResume = MutableStateFlow(prefs.getBoolean(KEY_AUTO_RESUME, true))
 
     val downloadTreeUri: StateFlow<String?> = _downloadTreeUri.asStateFlow()
     val theme: StateFlow<AppTheme> = _theme.asStateFlow()
+
+    /** Resume downloads that were running when the app was last closed. */
+    val autoResume: StateFlow<Boolean> = _autoResume.asStateFlow()
 
     fun setDownloadTreeUri(uri: String?) {
         prefs.edit().apply {
@@ -34,6 +39,11 @@ class AppSettings(context: Context) {
         _theme.value = theme
     }
 
+    fun setAutoResume(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_RESUME, enabled).apply()
+        _autoResume.value = enabled
+    }
+
     private fun readTheme(): AppTheme {
         val name = prefs.getString(KEY_THEME, null) ?: return AppTheme.SYSTEM
         return AppTheme.entries.firstOrNull { it.name == name } ?: AppTheme.SYSTEM
@@ -42,6 +52,7 @@ class AppSettings(context: Context) {
     private companion object {
         const val KEY_TREE_URI = "download_tree_uri"
         const val KEY_THEME = "theme"
+        const val KEY_AUTO_RESUME = "auto_resume"
     }
 }
 

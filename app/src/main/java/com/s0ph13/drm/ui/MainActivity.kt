@@ -79,8 +79,21 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIntent(intent: Intent?) {
-        if (intent?.action == Intent.ACTION_SEND) {
-            sharedUrl = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
+        sharedUrl = when (intent?.action) {
+            Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)?.let(::firstUrl)
+            Intent.ACTION_VIEW -> intent.dataString?.trim()?.takeIf { it.isNotEmpty() }
+            else -> null
         }
+    }
+
+    /** Browsers may share "Title\nURL"; keep just the first http(s) link when one is present. */
+    private fun firstUrl(text: String): String? {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return null
+        return URL_PATTERN.find(trimmed)?.value ?: trimmed
+    }
+
+    private companion object {
+        val URL_PATTERN = Regex("https?://\\S+", RegexOption.IGNORE_CASE)
     }
 }
