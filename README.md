@@ -11,6 +11,7 @@ A small, modern download manager for Android.
 - Live speed and ETA per download and in the notification (smoothed with an exponential moving average)
 - Foreground service with an aggregate progress notification
 - Share a link from any app into the manager
+- Search downloads by file name or URL and filter by active, paused, completed, or failed status
 - Handle `http`/`https` links: pick drm in the link "Open with" chooser to open the Add dialog prefilled
 - Warns and asks for confirmation before downloading over plain HTTP
 - Uses the server's file name from `Content-Disposition` when you don't type one (including RFC 5987 `filename*`), otherwise infers the extension from `Content-Type`; a name you type is kept
