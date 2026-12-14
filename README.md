@@ -12,6 +12,7 @@ A small, modern download manager for Android.
 - Foreground service with an aggregate progress notification
 - Share a link from any app into the manager
 - Search downloads by file name or URL and filter by active, paused, completed, or failed status
+- Built-in browser: browse the web inside the app and tap a link to download it; the address bar accepts a URL or a search term
 - Handle `http`/`https` links: pick drm in the link "Open with" chooser to open the Add dialog prefilled
 - Warns and asks for confirmation before downloading over plain HTTP
 - Uses the server's file name from `Content-Disposition` when you don't type one (including RFC 5987 `filename*`), otherwise infers the extension from `Content-Type`; a name you type is kept
@@ -68,6 +69,8 @@ app/src/main/java/com/s0ph13/drm/
   download/ContentType.kt       Extension inference from `Content-Type`
   download/SpeedTracker.kt      Smoothed speed, ETA and duration formatting
   ui/                           Compose screen, ViewModel, MainActivity
+  ui/DrmApp.kt                  Root: bottom navigation between downloads and the browser
+  ui/BrowserScreen.kt           In-app WebView browser; page downloads feed the queue
   ui/Theme.kt                   Light, dark and AMOLED color schemes
 app/src/test/java/com/s0ph13/drm/download/
   ContentDispositionTest.kt     Unit tests for header parsing

@@ -52,7 +52,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             DrmTheme(theme) {
-                DownloadsScreen(
+                DrmApp(
                     vm = vm,
                     prefillUrl = sharedUrl,
                     onPrefillConsumed = { sharedUrl = null }
