@@ -72,7 +72,8 @@ import java.io.File
 fun DownloadsScreen(
     vm: MainViewModel,
     prefillUrl: String?,
-    onPrefillConsumed: () -> Unit
+    onPrefillConsumed: () -> Unit,
+    bottomBar: @Composable () -> Unit
 ) {
     val items by vm.downloads.collectAsStateWithLifecycle()
     val filteredItems by vm.filteredDownloads.collectAsStateWithLifecycle()
@@ -103,7 +104,8 @@ fun DownloadsScreen(
             FloatingActionButton(onClick = { showAdd = true }) {
                 Icon(Icons.Default.Add, contentDescription = "Add download")
             }
-        }
+        },
+        bottomBar = bottomBar
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
             OutlinedTextField(
