@@ -10,7 +10,12 @@ A small, modern download manager for Android.
 
 ## Features
 - Resumable downloads (HTTP `Range`) validated with `If-Range` / `ETag` / `Last-Modified`; state lives in Room, so downloads survive app restarts
-- Up to 3 parallel downloads, the rest queue; large files can use optional 4-connection range downloads when the server supports it
+- Up to 32 parallel downloads, the rest queue; large files can use optional up to 32-connection range downloads when the server supports it
+- DASH (`.mpd`) downloads: best video and audio representations are downloaded in parallel, then muxed into one MP4 when the device supports it
+- Site extractors for YouTube progressive formats and generic Open Graph / `<video>` pages, with an optional user-script injector
+- Ad-block filter lists can be downloaded and updated from Settings, with the built-in list used as a fallback
+- Import a text file of URLs from the Downloads screen; export the current queue the same way
+- Optional pause on low battery or low free storage, alongside the existing Wi-Fi-only gate
 - Pause / resume / retry / cancel / delete
 - Resumes downloads that were interrupted when the app last closed (on by default; toggle in Settings)
 - Automatically retries downloads interrupted by a network drop when connectivity returns

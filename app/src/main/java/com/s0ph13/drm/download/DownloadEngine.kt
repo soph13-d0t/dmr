@@ -1,18 +1,24 @@
 package com.s0ph13.drm.download
 
+import android.content.BroadcastReceiver
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Environment
+import android.os.StatFs
 import android.os.SystemClock
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.webkit.MimeTypeMap
 import androidx.annotation.RequiresApi
+import androidx.core.content.ContextCompat
 import com.s0ph13.drm.data.AppSettings
 import com.s0ph13.drm.data.DownloadDao
 import com.s0ph13.drm.data.DownloadItem
@@ -20,6 +26,8 @@ import com.s0ph13.drm.data.Status
 import com.s0ph13.drm.data.encodeHeaders
 import com.s0ph13.drm.data.hasWriteAccess
 import com.s0ph13.drm.data.headers
+import com.s0ph13.drm.download.dash.DashDownloader
+import com.s0ph13.drm.download.dash.DashMuxer
 import com.s0ph13.drm.download.hls.HlsDownloader
 import com.s0ph13.drm.download.hls.HlsMuxer
 import kotlinx.coroutines.CancellationException
@@ -92,6 +100,15 @@ class DownloadEngine(
         .addNetworkInterceptor(CleartextRedirectInterceptor())
         .build()
 
+    internal val httpClient: OkHttpClient get() = client
+
+    private val gateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            flushDeferred()
+            scope.launch { pump() }
+        }
+    }
+
     init {
         scope.launch {
             settings.maxParallelDownloads.collect { pump() }
@@ -102,6 +119,30 @@ class DownloadEngine(
                     flushDeferred()
                     pump()
                 }
+            }
+        }
+        scope.launch {
+            settings.pauseOnLowBattery.collect {
+                flushDeferred()
+                pump()
+            }
+        }
+        scope.launch {
+            settings.lowBatteryPercent.collect {
+                flushDeferred()
+                pump()
+            }
+        }
+        scope.launch {
+            settings.pauseOnLowStorage.collect {
+                flushDeferred()
+                pump()
+            }
+        }
+        scope.launch {
+            settings.minFreeStorageMb.collect {
+                flushDeferred()
+                pump()
             }
         }
         scope.launch {
@@ -132,6 +173,19 @@ class DownloadEngine(
     private fun startNetworkMonitoring() {
         if (monitoring) return
         monitoring = true
+        val gateFilter = IntentFilter().apply {
+            addAction(Intent.ACTION_BATTERY_OKAY)
+            addAction(Intent.ACTION_POWER_CONNECTED)
+            addAction(Intent.ACTION_DEVICE_STORAGE_OK)
+        }
+        runCatching {
+            ContextCompat.registerReceiver(
+                context,
+                gateReceiver,
+                gateFilter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+        }
         val manager = context.getSystemService(ConnectivityManager::class.java) ?: return
         manager.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
@@ -163,7 +217,46 @@ class DownloadEngine(
         capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
             capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
 
-    private fun canStartNow(): Boolean = !settings.wifiOnly.value || isWifiAvailable()
+    private fun canStartNow(file: File? = null): Boolean = gate(file) == Gate.READY
+
+    private enum class Gate(val message: String?) {
+        READY(null),
+        WIFI("Waiting for Wi-Fi"),
+        BATTERY("Waiting for battery"),
+        STORAGE("Waiting for storage")
+    }
+
+    private fun gate(file: File? = null): Gate = when {
+        settings.wifiOnly.value && !isWifiAvailable() -> Gate.WIFI
+        settings.pauseOnLowBattery.value && !batteryOk() -> Gate.BATTERY
+        settings.pauseOnLowStorage.value && !storageOk(file) -> Gate.STORAGE
+        else -> Gate.READY
+    }
+
+    private fun batteryOk(): Boolean {
+        val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            ?: return true
+        val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+        if (status == BatteryManager.BATTERY_STATUS_CHARGING ||
+            status == BatteryManager.BATTERY_STATUS_FULL
+        ) {
+            return true
+        }
+        val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+        val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+        if (level < 0 || scale <= 0) return true
+        return level * 100 / scale >= settings.lowBatteryPercent.value
+    }
+
+    private fun storageOk(file: File? = null): Boolean {
+        val threshold = settings.minFreeStorageMb.value * 1024L * 1024L
+        if (threshold <= 0L) return true
+        val directory = file?.parentFile
+            ?: context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+            ?: context.filesDir
+        return runCatching { StatFs(directory.absolutePath).availableBytes >= threshold }
+            .getOrDefault(true)
+    }
 
     private fun flushDeferred() {
         if (deferred.isEmpty() || !canStartNow()) return
@@ -178,7 +271,8 @@ class DownloadEngine(
         url: String,
         requestedName: String?,
         headers: Map<String, String> = emptyMap(),
-        scheduledAt: Long? = null
+        scheduledAt: Long? = null,
+        contentType: String? = null
     ): Long {
         val explicitName = requestedName?.takeIf { it.isNotBlank() }
         val name = FileNameSanitizer.sanitize(explicitName ?: guessFileName(url))
@@ -195,6 +289,7 @@ class DownloadEngine(
                 filePath = file.absolutePath,
                 nameLocked = explicitName != null,
                 headersJson = encodeHeaders(headers),
+                contentType = contentType,
                 scheduledAt = scheduled,
                 status = if (scheduled != null) Status.SCHEDULED else Status.QUEUED,
                 queuePosition = dao.nextQueuePosition()
@@ -224,9 +319,10 @@ class DownloadEngine(
             return
         }
         cancelled.remove(id)
-        if (!canStartNow()) {
+        val currentGate = gate()
+        if (currentGate != Gate.READY) {
             deferred.add(id)
-            scope.launch { dao.updateStatus(id, Status.QUEUED, "Waiting for Wi-Fi") }
+            scope.launch { dao.updateStatus(id, Status.QUEUED, currentGate.message) }
             return
         }
         deferred.remove(id)
@@ -304,6 +400,7 @@ class DownloadEngine(
             item?.let {
                 File(it.filePath).delete()
                 File(it.filePath + ".hls").deleteRecursively()
+                File(it.filePath + ".dash").deleteRecursively()
                 it.publicUri?.let { uri -> deletePublished(Uri.parse(uri)) }
             }
             dao.delete(id)
@@ -343,11 +440,11 @@ class DownloadEngine(
 
     private suspend fun pump() {
         pumpMutex.withLock {
-            if (!canStartNow()) return@withLock
-            while (canStartNow() && jobs.size < settings.maxParallelDownloads.value) {
+            while (jobs.size < settings.maxParallelDownloads.value) {
                 val next = dao.queued().firstOrNull {
                     pending.contains(it.id) && !starting.contains(it.id)
                 } ?: break
+                if (!canStartNow(File(next.filePath))) break
                 pending.remove(next.id)
                 if (cancelled.contains(next.id) || jobs.containsKey(next.id)) continue
                 lateinit var job: Job
@@ -378,6 +475,7 @@ class DownloadEngine(
         dao.updateStatus(id, Status.DOWNLOADING, null)
         try {
             if (maybeHlsDownload(id, item, file)) return
+            if (maybeDashDownload(id, item, file)) return
             when (val segmented = maybeSegmentedDownload(id, item, file)) {
                 SegmentResult.Completed -> return
                 is SegmentResult.Fallback -> {
@@ -480,6 +578,100 @@ class DownloadEngine(
             return true
         } finally {
             progressJob.cancelAndJoin()
+        }
+    }
+
+    /**
+     * Downloads a DASH manifest into fMP4 video/audio parts, muxes them, and keeps the
+     * concatenated video as a fallback when the device cannot mux. Returns false when
+     * [item] is not a DASH URL.
+     */
+    private suspend fun maybeDashDownload(id: Long, item: DownloadItem, file: File): Boolean {
+        val url = item.url.toHttpUrlOrNull() ?: return false
+        if (!isDash(item, url)) return false
+        val parent = file.parentFile ?: return false
+        val partDir = File(file.absolutePath + ".dash")
+        partDir.mkdirs()
+
+        val done = AtomicLong(0)
+        val tracker = SpeedTracker(SystemClock.elapsedRealtime(), 0)
+        val progressJob = scope.launch {
+            while (isActive) {
+                delay(PROGRESS_INTERVAL_MS)
+                val bytes = done.get()
+                val bps = tracker.sample(SystemClock.elapsedRealtime(), bytes)
+                _speeds.update { it + (id to bps) }
+                dao.updateProgress(id, bytes, -1)
+            }
+        }
+        try {
+            val result = DashDownloader(
+                client,
+                rateLimiter,
+                item.headers(),
+                settings.segmentConnections.value.coerceIn(1, 8)
+            ).download(url, partDir) { delta -> done.addAndGet(delta) }
+            if (result.videoParts.isEmpty()) throw IOException("DASH output is empty")
+
+            val base = item.fileName.substringBeforeLast('.', item.fileName).ifBlank { "video" }
+            val videoFile = synchronized(nameLock) {
+                uniqueFile(parent, "$base.mp4", except = file).apply { createNewFile() }
+            }
+            concatParts(result.videoParts, videoFile)
+            if (videoFile.length() == 0L) {
+                videoFile.delete()
+                throw IOException("DASH video output is empty")
+            }
+
+            val audioFile = if (result.audioParts.isNotEmpty()) {
+                synchronized(nameLock) {
+                    uniqueFile(parent, "$base.m4a", except = file).apply { createNewFile() }
+                }.also { concatParts(result.audioParts, it) }
+            } else {
+                null
+            }
+
+            val finalFile = if (audioFile != null && audioFile.length() > 0L) {
+                val muxed = synchronized(nameLock) {
+                    uniqueFile(parent, "$base-muxed.mp4", except = file).apply { createNewFile() }
+                }
+                if (DashMuxer.mux(videoFile, audioFile, muxed) && muxed.length() > 0L) {
+                    videoFile.delete()
+                    audioFile.delete()
+                    muxed
+                } else {
+                    muxed.delete()
+                    audioFile.delete()
+                    videoFile
+                }
+            } else {
+                audioFile?.delete()
+                videoFile
+            }
+
+            if (finalFile != file) file.delete()
+            dao.updateFileName(id, finalFile.name, finalFile.absolutePath)
+            val bytes = finalFile.length()
+            withContext(NonCancellable) { progressJob.cancelAndJoin() }
+            dao.updateProgress(id, bytes, bytes)
+            finish(id, finalFile, bytes, finalFile.name)
+            partDir.deleteRecursively()
+            return true
+        } finally {
+            progressJob.cancelAndJoin()
+        }
+    }
+
+    private fun isDash(item: DownloadItem, url: okhttp3.HttpUrl): Boolean =
+        url.encodedPath.endsWith(".mpd", ignoreCase = true) ||
+            item.fileName.endsWith(".mpd", ignoreCase = true) ||
+            item.contentType?.contains("application/dash+xml", ignoreCase = true) == true
+
+    private fun concatParts(parts: List<File>, output: File) {
+        FileOutputStream(output, false).use { out ->
+            parts.forEach { part ->
+                part.inputStream().use { input -> input.copyTo(out, BUFFER_SIZE) }
+            }
         }
     }
 

@@ -98,6 +98,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -115,9 +116,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.s0ph13.drm.browser.AdBlockList
+import com.s0ph13.drm.browser.UserScriptMatcher
+import com.s0ph13.drm.browser.extractors.SiteExtractorRegistry
 import com.s0ph13.drm.data.Bookmark
 import com.s0ph13.drm.data.BrowserSidebarAction
 import com.s0ph13.drm.data.HistoryEntry
+import com.s0ph13.drm.data.UserScript
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONTokener
 import java.io.ByteArrayInputStream
@@ -131,52 +139,18 @@ private const val DESKTOP_USER_AGENT =
 private const val MAX_MEDIA_ITEMS = 50
 private const val MAX_GRABBER_ITEMS = 1000
 
-private val AD_BLOCK_HOSTS = setOf(
-    "doubleclick.net",
-    "googlesyndication.com",
-    "googleadservices.com",
-    "adservice.google.com",
-    "amazon-adsystem.com",
-    "scorecardresearch.com",
-    "quantserve.com",
-    "outbrain.com",
-    "taboola.com",
-    "criteo.com",
-    "criteo.net",
-    "adnxs.com",
-    "rubiconproject.com",
-    "pubmatic.com",
-    "openx.net",
-    "casalemedia.com",
-    "moatads.com",
-    "adsrvr.org",
-    "bidswitch.net",
-    "33across.com",
-    "sharethrough.com",
-    "teads.tv",
-    "spotxchange.com",
-    "yieldmo.com",
-    "gumgum.com",
-    "zedo.com",
-    "revcontent.com",
-    "mgid.com",
-    "google-analytics.com",
-    "googletagmanager.com",
-    "hotjar.com",
-    "mixpanel.com",
-    "segment.io",
-    "amplitude.com",
-    "appsflyer.com",
-    "adjust.com"
-)
 
 private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "svg", "avif")
-private val VIDEO_EXTENSIONS = setOf("mp4", "webm", "mkv", "mov", "flv", "ts", "m3u8")
+private val VIDEO_EXTENSIONS = setOf("mp4", "webm", "mkv", "mov", "flv", "ts", "m3u8", "mpd")
 private val AUDIO_EXTENSIONS = setOf("mp3", "m4a", "aac", "ogg", "wav", "flac")
 private val FILE_EXTENSIONS = setOf(
     "pdf", "zip", "rar", "7z", "apk", "doc", "docx", "xls", "xlsx",
     "ppt", "pptx", "txt", "csv", "epub", "css", "js", "json", "xml"
 )
+
+private const val PAGE_HTML_JS =
+    "(function(){var h=document.documentElement?document.documentElement.outerHTML:'';" +
+        "return h.slice(0,2000000);})()"
 
 private const val GRABBER_JS = """
 JSON.stringify((() => {
@@ -209,14 +183,16 @@ private val MEDIA_MIME_BY_EXTENSION = mapOf(
     "aac" to "audio/aac",
     "flv" to "video/x-flv",
     "mov" to "video/quicktime",
-    "m4a" to "audio/mp4"
+    "m4a" to "audio/mp4",
+    "mpd" to "application/dash+xml"
 )
 
 private val MEDIA_MIME_MARKERS = listOf(
     "video/",
     "audio/",
     "application/vnd.apple.mpegurl",
-    "application/x-mpegurl"
+    "application/x-mpegurl",
+    "application/dash+xml"
 )
 
 data class MediaItem(val url: String, val mime: String)
@@ -311,11 +287,13 @@ fun BrowserScreen(
     vm: MainViewModel,
     tabs: BrowserTabs,
     onUrlChange: (String) -> Unit,
-    onDownload: (String, Map<String, String>) -> Unit,
+    onDownload: (String, String?, Map<String, String>) -> Unit,
     onBackAtRoot: () -> Unit
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
+    val scope = rememberCoroutineScope()
+    val adBlockList = remember { AdBlockList(context) }
     val currentOnUrlChange by rememberUpdatedState(onUrlChange)
     val currentOnDownload by rememberUpdatedState(onDownload)
     val currentOnBackAtRoot by rememberUpdatedState(onBackAtRoot)
@@ -323,10 +301,13 @@ fun BrowserScreen(
     val bookmarks by vm.bookmarks.collectAsStateWithLifecycle()
     val history by vm.history.collectAsStateWithLifecycle()
     val adBlockEnabled by vm.adBlockEnabled.collectAsStateWithLifecycle()
+    val adBlockLastUpdate by vm.adBlockLastUpdate.collectAsStateWithLifecycle()
     val popupBlockingEnabled by vm.popupBlockingEnabled.collectAsStateWithLifecycle()
     val sidebarActions by vm.sidebarActions.collectAsStateWithLifecycle()
+    val userScripts by vm.userScripts.collectAsStateWithLifecycle()
     val currentAdBlock by rememberUpdatedState(adBlockEnabled)
     val currentPopupBlocking by rememberUpdatedState(popupBlockingEnabled)
+    val currentUserScripts by rememberUpdatedState(userScripts)
     val active = tabs.active
 
     var input by rememberSaveable { mutableStateOf(active.url) }
@@ -343,6 +324,7 @@ fun BrowserScreen(
     var sidebarVisible by rememberSaveable { mutableStateOf(true) }
     var desktopMode by rememberSaveable { mutableStateOf(tabs.desktopMode) }
     var showBrowserSettings by remember { mutableStateOf(false) }
+    var showUserScripts by remember { mutableStateOf(false) }
     var showGrabber by remember { mutableStateOf(false) }
     var grabberItems by remember { mutableStateOf<List<GrabberItem>>(emptyList()) }
     var grabberSelected by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -363,6 +345,10 @@ fun BrowserScreen(
         desktopMode = tabs.desktopMode
     }
 
+    LaunchedEffect(adBlockLastUpdate) {
+        adBlockList.reload()
+    }
+
     LaunchedEffect(active.media.isEmpty()) {
         if (active.media.isEmpty()) showMedia = false
     }
@@ -375,10 +361,10 @@ fun BrowserScreen(
             ?.let { put("Referer", it) }
     }
 
-    fun requestDownload(tab: BrowserTab, url: String) {
+    fun requestDownload(tab: BrowserTab, url: String, mime: String? = null) {
         when (runCatching { Uri.parse(url).scheme?.lowercase() }.getOrNull()) {
             "https" -> {
-                currentOnDownload(url, downloadHeaders(tab))
+                currentOnDownload(url, mime, downloadHeaders(tab))
                 Toast.makeText(context, "Added to downloads", Toast.LENGTH_SHORT).show()
             }
             "http" -> tab.pendingHttpDownload = url
@@ -515,7 +501,7 @@ fun BrowserScreen(
         links.forEach { url ->
             when (runCatching { Uri.parse(url).scheme?.lowercase() }.getOrNull()) {
                 "https" -> {
-                    currentOnDownload(url, downloadHeaders(active))
+                    currentOnDownload(url, null, downloadHeaders(active))
                     queued++
                 }
                 "http" -> httpLinks += url
@@ -650,6 +636,16 @@ fun BrowserScreen(
                                 }
                             )
                             DropdownMenuItem(
+                                text = { Text("User scripts") },
+                                leadingIcon = {
+                                    Icon(Icons.Default.Create, contentDescription = null)
+                                },
+                                onClick = {
+                                    menuOpen = false
+                                    showUserScripts = true
+                                }
+                            )
+                            DropdownMenuItem(
                                 text = { Text("Open in external browser") },
                                 onClick = {
                                     menuOpen = false
@@ -777,6 +773,26 @@ fun BrowserScreen(
                                                 if (isHttpUrl(url) && !tab.incognito) {
                                                     vm.recordHistory(url, tab.title)
                                                 }
+                                                if (isHttpUrl(url)) {
+                                                    injectUserScripts(view, url, currentUserScripts)
+                                                    val headers = downloadHeaders(tab)
+                                                    view.evaluateJavascript(PAGE_HTML_JS) { result ->
+                                                        val html = decodeJavascriptString(result)
+                                                            ?: return@evaluateJavascript
+                                                        scope.launch {
+                                                            val found = withContext(Dispatchers.Default) {
+                                                                SiteExtractorRegistry.extract(
+                                                                    url,
+                                                                    html,
+                                                                    headers
+                                                                )
+                                                            }
+                                                            if (tab.url == url) {
+                                                                found.forEach { tab.addMedia(it) }
+                                                            }
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
 
@@ -814,7 +830,7 @@ fun BrowserScreen(
                                             val url = request.url.toString()
                                             if (currentAdBlock &&
                                                 !request.isForMainFrame &&
-                                                isBlockedHost(request.url.host)
+                                                adBlockList.isBlocked(request.url.host)
                                             ) {
                                                 view.post { tab.blockedCount++ }
                                                 return WebResourceResponse(
@@ -1027,7 +1043,7 @@ fun BrowserScreen(
                 TextButton(
                     onClick = {
                         active.pendingHttpDownload = null
-                        currentOnDownload(url, downloadHeaders(active))
+                        currentOnDownload(url, null, downloadHeaders(active))
                         Toast.makeText(context, "Added to downloads", Toast.LENGTH_SHORT).show()
                     }
                 ) {
@@ -1161,7 +1177,7 @@ fun BrowserScreen(
                     onClick = {
                         val links = pendingBatchHttp
                         pendingBatchHttp = emptyList()
-                        links.forEach { currentOnDownload(it, downloadHeaders(tabs.active)) }
+                        links.forEach { currentOnDownload(it, null, downloadHeaders(tabs.active)) }
                         Toast.makeText(
                             context,
                             "Added ${links.size} downloads",
@@ -1206,7 +1222,7 @@ fun BrowserScreen(
             media = active.media,
             onDownload = { item ->
                 showMedia = false
-                requestDownload(active, item.url)
+                requestDownload(active, item.url, item.mime)
             },
             onDismiss = { showMedia = false }
         )
@@ -1294,6 +1310,15 @@ fun BrowserScreen(
             onDismiss = { showBrowserSettings = false }
         )
     }
+
+    if (showUserScripts) {
+        UserScriptsDialog(
+            scripts = userScripts,
+            onSave = vm::saveUserScript,
+            onDelete = vm::deleteUserScript,
+            onDismiss = { showUserScripts = false }
+        )
+    }
 }
 
 @Composable
@@ -1329,6 +1354,158 @@ private fun BrowserFindBar(
             }
         }
     }
+}
+
+@Composable
+private fun UserScriptsDialog(
+    scripts: List<UserScript>,
+    onSave: (UserScript) -> Unit,
+    onDelete: (Long) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var editing by remember { mutableStateOf<UserScript?>(null) }
+    var adding by remember { mutableStateOf(false) }
+
+    if (adding || editing != null) {
+        UserScriptEditor(
+            script = editing ?: UserScript(
+                name = "",
+                urlPattern = "*://*/*",
+                code = ""
+            ),
+            onSave = {
+                onSave(it)
+                adding = false
+                editing = null
+            },
+            onDismiss = {
+                adding = false
+                editing = null
+            }
+        )
+        return
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("User scripts") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 480.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                Text(
+                    "Enabled scripts run after a matching page finishes loading.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                if (scripts.isEmpty()) {
+                    Text(
+                        "No user scripts yet.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(vertical = 12.dp)
+                    )
+                }
+                scripts.forEach { script ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(script.name)
+                            Text(
+                                script.urlPattern,
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                            if (!script.enabled) {
+                                Text("Disabled", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                        IconButton(onClick = { editing = script }) {
+                            Icon(Icons.Default.Create, contentDescription = "Edit script")
+                        }
+                        IconButton(onClick = { onDelete(script.id) }) {
+                            Icon(Icons.Default.Delete, contentDescription = "Delete script")
+                        }
+                    }
+                    HorizontalDivider()
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { adding = true }) { Text("Add script") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Done") }
+        }
+    )
+}
+
+@Composable
+private fun UserScriptEditor(
+    script: UserScript,
+    onSave: (UserScript) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var name by remember(script.id) { mutableStateOf(script.name) }
+    var pattern by remember(script.id) { mutableStateOf(script.urlPattern) }
+    var code by remember(script.id) { mutableStateOf(script.code) }
+    var enabled by remember(script.id) { mutableStateOf(script.enabled) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (script.id == 0L) "New user script" else "Edit user script") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 480.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Name") },
+                    singleLine = true
+                )
+                OutlinedTextField(
+                    value = pattern,
+                    onValueChange = { pattern = it },
+                    label = { Text("URL pattern") },
+                    supportingText = { Text("Glob pattern, for example *://*.example.com/*") },
+                    singleLine = true
+                )
+                OutlinedTextField(
+                    value = code,
+                    onValueChange = { code = it },
+                    label = { Text("JavaScript") },
+                    minLines = 6,
+                    maxLines = 12
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Enabled", modifier = Modifier.weight(1f))
+                    Switch(checked = enabled, onCheckedChange = { enabled = it })
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = name.isNotBlank() && pattern.isNotBlank() && code.isNotBlank(),
+                onClick = {
+                    onSave(
+                        script.copy(
+                            name = name.trim(),
+                            urlPattern = pattern.trim(),
+                            code = code,
+                            enabled = enabled
+                        )
+                    )
+                }
+            ) { Text("Save") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
 }
 
 @Composable
@@ -1917,13 +2094,21 @@ private fun isHttpUrl(url: String): Boolean =
     url.startsWith("http://", ignoreCase = true) ||
         url.startsWith("https://", ignoreCase = true)
 
+private fun decodeJavascriptString(result: String?): String? =
+    runCatching { JSONTokener(result ?: return null).nextValue() as? String }.getOrNull()
+
+private fun injectUserScripts(view: WebView, url: String, scripts: List<UserScript>) {
+    scripts.filter { it.enabled && UserScriptMatcher.matches(it.urlPattern, url) }
+        .forEach { script ->
+            runCatching { view.evaluateJavascript(script.code, null) }
+        }
+}
+
 private fun titleFor(url: String): String =
     Uri.parse(url).host?.removePrefix("www.") ?: "New tab"
 
-internal fun isBlockedHost(host: String?): Boolean {
-    val normalized = host?.trim()?.trimEnd('.')?.lowercase() ?: return false
-    return AD_BLOCK_HOSTS.any { normalized == it || normalized.endsWith(".$it") }
-}
+internal fun isBlockedHost(host: String?): Boolean =
+    AdBlockList.matches(host, AdBlockList.BUILT_IN)
 
 private fun parseGrabberItems(result: String?): List<GrabberItem> {
     if (result.isNullOrBlank() || result == "null") return emptyList()

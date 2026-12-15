@@ -32,6 +32,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,9 +41,14 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.s0ph13.drm.data.AppTheme
+import com.s0ph13.drm.data.LOW_BATTERY_PERCENT_RANGE
+import com.s0ph13.drm.data.MIN_FREE_STORAGE_MB_RANGE
 import com.s0ph13.drm.data.PARALLEL_DOWNLOADS_RANGE
 import com.s0ph13.drm.data.SEGMENT_CONNECTIONS_RANGE
 import com.s0ph13.drm.data.describeFolder
+import kotlinx.coroutines.launch
+import java.text.DateFormat
+import java.util.Date
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -55,12 +61,26 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
     val maxParallel by vm.maxParallelDownloads.collectAsStateWithLifecycle()
     val segmentConnections by vm.segmentConnections.collectAsStateWithLifecycle()
     val wifiOnly by vm.wifiOnly.collectAsStateWithLifecycle()
+    val pauseOnLowBattery by vm.pauseOnLowBattery.collectAsStateWithLifecycle()
+    val lowBatteryPercent by vm.lowBatteryPercent.collectAsStateWithLifecycle()
+    val pauseOnLowStorage by vm.pauseOnLowStorage.collectAsStateWithLifecycle()
+    val minFreeStorageMb by vm.minFreeStorageMb.collectAsStateWithLifecycle()
     val speedLimitBps by vm.speedLimitBps.collectAsStateWithLifecycle()
+    val adBlockListUrl by vm.adBlockListUrl.collectAsStateWithLifecycle()
+    val adBlockLastUpdate by vm.adBlockLastUpdate.collectAsStateWithLifecycle()
 
     var speedText by remember { mutableStateOf(formatSpeedLimit(speedLimitBps)) }
     var speedFocused by remember { mutableStateOf(false) }
     LaunchedEffect(speedLimitBps, speedFocused) {
         if (!speedFocused) speedText = formatSpeedLimit(speedLimitBps)
+    }
+    var filterUrl by remember { mutableStateOf(adBlockListUrl) }
+    var filterFocused by remember { mutableStateOf(false) }
+    var filterUpdating by remember { mutableStateOf(false) }
+    var filterStatus by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(adBlockListUrl, filterFocused) {
+        if (!filterFocused) filterUrl = adBlockListUrl
     }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
@@ -134,6 +154,57 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
                 Switch(checked = wifiOnly, onCheckedChange = vm::setWifiOnly)
             }
             HorizontalDivider()
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Pause on low battery", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "Wait for charging or a battery level above the threshold.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                Switch(
+                    checked = pauseOnLowBattery,
+                    onCheckedChange = vm::setPauseOnLowBattery
+                )
+            }
+            if (pauseOnLowBattery) {
+                Text("Battery threshold: $lowBatteryPercent%", style = MaterialTheme.typography.bodySmall)
+                Slider(
+                    value = lowBatteryPercent.toFloat(),
+                    onValueChange = { vm.setLowBatteryPercent(it.roundToInt()) },
+                    valueRange = LOW_BATTERY_PERCENT_RANGE.first.toFloat()..
+                        LOW_BATTERY_PERCENT_RANGE.last.toFloat(),
+                    steps = LOW_BATTERY_PERCENT_RANGE.last - LOW_BATTERY_PERCENT_RANGE.first - 1
+                )
+            }
+            HorizontalDivider()
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Pause on low storage", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "Wait until the download folder has enough free space.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                Switch(
+                    checked = pauseOnLowStorage,
+                    onCheckedChange = vm::setPauseOnLowStorage
+                )
+            }
+            if (pauseOnLowStorage) {
+                Text(
+                    "Keep at least $minFreeStorageMb MB free",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Slider(
+                    value = minFreeStorageMb.toFloat(),
+                    onValueChange = { vm.setMinFreeStorageMb(it.roundToInt()) },
+                    valueRange = MIN_FREE_STORAGE_MB_RANGE.first.toFloat()..
+                        MIN_FREE_STORAGE_MB_RANGE.last.toFloat(),
+                    steps = MIN_FREE_STORAGE_MB_RANGE.last - MIN_FREE_STORAGE_MB_RANGE.first - 1
+                )
+            }
+            HorizontalDivider()
             Text("Parallel downloads", style = MaterialTheme.typography.titleSmall)
             Text("$maxParallel at once", style = MaterialTheme.typography.bodySmall)
             Slider(
@@ -174,6 +245,49 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
                     .fillMaxWidth()
                     .onFocusChanged { speedFocused = it.isFocused }
             )
+            HorizontalDivider()
+            Text("Ad-block filter list", style = MaterialTheme.typography.titleSmall)
+            OutlinedTextField(
+                value = filterUrl,
+                onValueChange = {
+                    filterUrl = it
+                    vm.setAdBlockListUrl(it)
+                },
+                label = { Text("Hosts file URL") },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onFocusChanged { filterFocused = it.isFocused }
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(
+                    enabled = !filterUpdating && filterUrl.isNotBlank(),
+                    onClick = {
+                        filterUpdating = true
+                        filterStatus = null
+                        scope.launch {
+                            val result = vm.updateAdBlockList()
+                            filterStatus = result.fold(
+                                onSuccess = { "Updated $it hosts" },
+                                onFailure = { it.message ?: "Update failed" }
+                            )
+                            filterUpdating = false
+                        }
+                    }
+                ) {
+                    Text(if (filterUpdating) "Updating..." else "Update list")
+                }
+                Text(
+                    if (adBlockLastUpdate > 0L) {
+                        "Last update: " + DateFormat.getDateTimeInstance()
+                            .format(Date(adBlockLastUpdate))
+                    } else {
+                        "Using the built-in list"
+                    },
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+            filterStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
             HorizontalDivider()
             Text("Download location", style = MaterialTheme.typography.titleSmall)
             Text(current, style = MaterialTheme.typography.bodyLarge)
