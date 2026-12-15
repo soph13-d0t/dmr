@@ -1,12 +1,12 @@
 # drm
 
-A small, modern download manager for Android.
+drm is a small, modern download manager for Android.
 
 ## Screenshots
 
 | Browser | Downloads |
 |:---:|:---:|
-| <img src="docs/screenshots/browser.png" width="320" alt="Browser"> | <img src="docs/screenshots/downloads.png" width="320" alt="Downloads"> |
+| [<img src="docs/screenshots/browser.png" width="320" alt="Browser">](docs/screenshots/browser.png) | [<img src="docs/screenshots/downloads.png" width="320" alt="Downloads">](docs/screenshots/downloads.png) |
 
 ## Features
 
@@ -23,7 +23,7 @@ Kotlin · Jetpack Compose (Material 3) · Room (KSP) · OkHttp · Coroutines
 
 ## Build
 
-Requires JDK 17 and Android SDK 35 (min SDK 26). Open in Android Studio, or:
+Requires JDK 17 and Android SDK 35 (min SDK 26). You can open the project in Android Studio, or build from the command line:
 
 ```bash
 gradle wrapper --gradle-version 8.14.9
@@ -31,4 +31,4 @@ gradle wrapper --gradle-version 8.14.9
 ./gradlew test            # unit tests
 ```
 
-CI builds a debug APK on every push; `v*` tags produce a signed release (see `.github/workflows/`). Release signing and keystore setup: [docs/RELEASING.md](docs/RELEASING.md).
+CI builds a debug APK on every push; `v*` tags produce a signed release (see [`.github/workflows/`](.github/workflows/)). Release signing and keystore setup: [docs/RELEASING.md](docs/RELEASING.md).
