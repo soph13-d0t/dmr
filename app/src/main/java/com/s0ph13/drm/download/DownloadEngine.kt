@@ -766,9 +766,15 @@ class DownloadEngine(
             val parent = target.parentFile ?: return SegmentResult.NotAttempted
             val connections = (item.segmentConnections ?: settings.segmentConnections.value)
                 .coerceIn(SEGMENT_CONNECTIONS_RANGE)
-            val ranges = segmentRanges(total, connections)
-            val parts = ranges.mapIndexed { index, _ ->
-                File(parent, "${target.name}.part$index")
+            val manifest = File(parent, "${target.name}.parts")
+            val ranges = readSegmentRanges(manifest, total) ?: run {
+                deleteSegmentFiles(target, manifest)
+                segmentRanges(
+                    total,
+                    initialSegmentCount(total, connections)
+                ).mapIndexed { index, range ->
+                    SegmentRange(index, range.first, range.last)
+                }
             }
             val plan = SegmentPlan(
                 ranges,
@@ -802,25 +808,20 @@ class DownloadEngine(
             }
             var cleanupParts = false
             try {
-                try {
-                    coroutineScope {
-                        ranges.mapIndexed { index, range ->
-                            async {
-                                downloadRange(
-                                    id = id,
-                                    url = url,
-                                    start = range.first,
-                                    end = range.last,
-                                    total = total,
-                                    part = parts[index],
-                                    validator = validator,
-                                    headers = headers,
-                                    done = done
-                                )
-                            }
-                        }.awaitAll()
-                    }
-                } catch (e: SegmentUnsupportedException) {
+                val outcome = runSegmentWorkers(
+                    id = id,
+                    target = target,
+                    manifest = manifest,
+                    plan = plan,
+                    total = total,
+                    url = url,
+                    headers = headers,
+                    validator = validator,
+                    done = done,
+                    initialWorkers = connections
+                )
+                if (outcome != SegmentOutcome.Completed) {
+                    cleanupParts = true
                     return SegmentResult.Fallback(target)
                 }
 
@@ -856,11 +857,13 @@ class DownloadEngine(
     }
 
     private suspend fun runSegmentWorkers(
+        id: Long,
         target: File,
         manifest: File,
         plan: SegmentPlan,
         total: Long,
         url: okhttp3.HttpUrl,
+        headers: Map<String, String>,
         validator: DownloadItem,
         done: AtomicLong,
         initialWorkers: Int
@@ -885,11 +888,13 @@ class DownloadEngine(
                             val range = plan.takeLargest() ?: break
                             try {
                                 downloadRange(
+                                    id = id,
                                     url = url,
                                     start = range.start,
                                     end = range.end,
                                     total = total,
                                     part = partFile(target, range.index),
+                                    headers = headers,
                                     validator = validator,
                                     done = done
                                 )
@@ -935,8 +940,8 @@ class DownloadEngine(
         end: Long,
         total: Long,
         part: File,
-        validator: DownloadItem,
         headers: Map<String, String>,
+        validator: DownloadItem,
         done: AtomicLong
     ) {
         val expected = end - start + 1
@@ -951,12 +956,14 @@ class DownloadEngine(
         var restarted = false
         if (resumeStart > start) {
             val result = downloadRangeAttempt(
+                id = id,
                 url = url,
                 rangeStart = start,
                 requestStart = resumeStart,
                 end = end,
                 total = total,
                 part = part,
+                headers = headers,
                 validator = validator,
                 done = done,
                 append = true,
@@ -973,12 +980,14 @@ class DownloadEngine(
         }
 
         val result = downloadRangeAttempt(
+            id = id,
             url = url,
             rangeStart = start,
             requestStart = start,
             end = end,
             total = total,
             part = part,
+            headers = headers,
             validator = validator,
             done = done,
             append = false,
@@ -988,12 +997,14 @@ class DownloadEngine(
     }
 
     private suspend fun downloadRangeAttempt(
+        id: Long,
         url: okhttp3.HttpUrl,
         rangeStart: Long,
         requestStart: Long,
         end: Long,
         total: Long,
         part: File,
+        headers: Map<String, String>,
         validator: DownloadItem,
         done: AtomicLong,
         append: Boolean,
@@ -1002,7 +1013,7 @@ class DownloadEngine(
         val request = Request.Builder()
             .url(url)
             .apply { headers.forEach { (name, value) -> header(name, value) } }
-            .header("Range", "bytes=$start-$end")
+            .header("Range", "bytes=$requestStart-$end")
             .header("Accept-Encoding", "identity")
             .apply {
                 if (useIfRange) ifRangeValidator(validator)?.let { header("If-Range", it) }
