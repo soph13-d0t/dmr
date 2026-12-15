@@ -4,7 +4,7 @@ import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 
-enum class Status { QUEUED, DOWNLOADING, PAUSED, COMPLETED, FAILED }
+enum class Status { QUEUED, DOWNLOADING, PAUSED, COMPLETED, FAILED, SCHEDULED }
 
 @Entity(tableName = "downloads")
 data class DownloadItem(
@@ -27,5 +27,12 @@ data class DownloadItem(
     /** Validators from the original response, used to detect a changed file on resume. */
     val etag: String? = null,
     val lastModified: String? = null,
+    /** JSON object of extra request headers captured from the browser or entered by the user. */
+    val headersJson: String? = null,
+    /** Epoch millis at which a scheduled download should start; null for normal downloads. */
+    val scheduledAt: Long? = null,
+    /** Ordering key for queued downloads. Lower values start first. */
+    @ColumnInfo(defaultValue = "0")
+    val queuePosition: Int = 0,
     val createdAt: Long = System.currentTimeMillis()
 )

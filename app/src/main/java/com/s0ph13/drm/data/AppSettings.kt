@@ -7,6 +7,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+val PARALLEL_DOWNLOADS_RANGE = 1..10
+val SEGMENT_CONNECTIONS_RANGE = 1..16
+
 /** UI theme. [AMOLED] uses a pure black background for OLED panels. */
 enum class AppTheme { SYSTEM, LIGHT, AMOLED }
 
@@ -40,6 +43,15 @@ class AppSettings(context: Context) {
     private val _autoResume = MutableStateFlow(prefs.getBoolean(KEY_AUTO_RESUME, true))
     private val _segmentedDownloads =
         MutableStateFlow(prefs.getBoolean(KEY_SEGMENTED_DOWNLOADS, true))
+    private val _maxParallelDownloads = MutableStateFlow(
+        prefs.getInt(KEY_MAX_PARALLEL, 3).coerceIn(PARALLEL_DOWNLOADS_RANGE)
+    )
+    private val _segmentConnections = MutableStateFlow(
+        prefs.getInt(KEY_SEGMENT_CONNECTIONS, 4).coerceIn(SEGMENT_CONNECTIONS_RANGE)
+    )
+    private val _wifiOnly = MutableStateFlow(prefs.getBoolean(KEY_WIFI_ONLY, false))
+    private val _speedLimitBps =
+        MutableStateFlow(prefs.getLong(KEY_SPEED_LIMIT, 0L).coerceAtLeast(0L))
     private val _adBlockEnabled = MutableStateFlow(prefs.getBoolean(KEY_AD_BLOCK, true))
     private val _popupBlockingEnabled = MutableStateFlow(prefs.getBoolean(KEY_POPUP_BLOCKING, true))
     private val _sidebarActions = MutableStateFlow(readSidebarActions())
@@ -52,6 +64,18 @@ class AppSettings(context: Context) {
 
     /** Use parallel HTTP range requests for fresh downloads when the server supports them. */
     val segmentedDownloads: StateFlow<Boolean> = _segmentedDownloads.asStateFlow()
+
+    /** Maximum number of downloads that may run at the same time. */
+    val maxParallelDownloads: StateFlow<Int> = _maxParallelDownloads.asStateFlow()
+
+    /** Number of range connections used for a single segmented download. */
+    val segmentConnections: StateFlow<Int> = _segmentConnections.asStateFlow()
+
+    /** Only start downloads while connected to Wi-Fi or Ethernet. */
+    val wifiOnly: StateFlow<Boolean> = _wifiOnly.asStateFlow()
+
+    /** Global download cap in bytes/second; 0 means unlimited. */
+    val speedLimitBps: StateFlow<Long> = _speedLimitBps.asStateFlow()
 
     /** Block requests to known ad and tracker hosts in the browser. */
     val adBlockEnabled: StateFlow<Boolean> = _adBlockEnabled.asStateFlow()
@@ -82,6 +106,29 @@ class AppSettings(context: Context) {
     fun setSegmentedDownloads(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_SEGMENTED_DOWNLOADS, enabled).apply()
         _segmentedDownloads.value = enabled
+    }
+
+    fun setMaxParallelDownloads(count: Int) {
+        val value = count.coerceIn(PARALLEL_DOWNLOADS_RANGE)
+        prefs.edit().putInt(KEY_MAX_PARALLEL, value).apply()
+        _maxParallelDownloads.value = value
+    }
+
+    fun setSegmentConnections(count: Int) {
+        val value = count.coerceIn(SEGMENT_CONNECTIONS_RANGE)
+        prefs.edit().putInt(KEY_SEGMENT_CONNECTIONS, value).apply()
+        _segmentConnections.value = value
+    }
+
+    fun setWifiOnly(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_WIFI_ONLY, enabled).apply()
+        _wifiOnly.value = enabled
+    }
+
+    fun setSpeedLimitBps(bytesPerSecond: Long) {
+        val value = bytesPerSecond.coerceAtLeast(0L)
+        prefs.edit().putLong(KEY_SPEED_LIMIT, value).apply()
+        _speedLimitBps.value = value
     }
 
     fun setAdBlockEnabled(enabled: Boolean) {
@@ -122,6 +169,10 @@ class AppSettings(context: Context) {
         const val KEY_THEME = "theme"
         const val KEY_AUTO_RESUME = "auto_resume"
         const val KEY_SEGMENTED_DOWNLOADS = "segmented_downloads"
+        const val KEY_MAX_PARALLEL = "max_parallel_downloads"
+        const val KEY_SEGMENT_CONNECTIONS = "segment_connections"
+        const val KEY_WIFI_ONLY = "wifi_only"
+        const val KEY_SPEED_LIMIT = "speed_limit_bps"
         const val KEY_AD_BLOCK = "browser_ad_block"
         const val KEY_POPUP_BLOCKING = "browser_popup_blocking"
         const val KEY_SIDEBAR_ACTIONS = "browser_sidebar_actions"

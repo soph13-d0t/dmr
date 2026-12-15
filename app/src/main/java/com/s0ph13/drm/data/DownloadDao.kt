@@ -7,7 +7,7 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface DownloadDao {
-    @Query("SELECT * FROM downloads ORDER BY createdAt DESC")
+    @Query("SELECT * FROM downloads ORDER BY CASE status WHEN 'DOWNLOADING' THEN 0 WHEN 'QUEUED' THEN 1 WHEN 'SCHEDULED' THEN 2 ELSE 3 END, queuePosition ASC, createdAt DESC")
     fun observeAll(): Flow<List<DownloadItem>>
 
     @Query("SELECT * FROM downloads WHERE status IN ('QUEUED','DOWNLOADING')")
@@ -15,6 +15,24 @@ interface DownloadDao {
 
     @Query("SELECT * FROM downloads WHERE id = :id")
     suspend fun get(id: Long): DownloadItem?
+
+    @Query("SELECT * FROM downloads")
+    suspend fun all(): List<DownloadItem>
+
+    @Query("SELECT * FROM downloads WHERE status = 'QUEUED' ORDER BY queuePosition ASC, createdAt ASC")
+    suspend fun queued(): List<DownloadItem>
+
+    @Query("SELECT COALESCE(MAX(queuePosition), 0) + 1 FROM downloads")
+    suspend fun nextQueuePosition(): Int
+
+    @Query("UPDATE downloads SET queuePosition = :position WHERE id = :id")
+    suspend fun updateQueuePosition(id: Long, position: Int)
+
+    @Query("SELECT * FROM downloads WHERE status = 'SCHEDULED' ORDER BY scheduledAt ASC")
+    suspend fun scheduled(): List<DownloadItem>
+
+    @Query("UPDATE downloads SET scheduledAt = NULL, status = 'QUEUED', error = NULL WHERE id = :id")
+    suspend fun clearSchedule(id: Long)
 
     @Insert
     suspend fun insert(item: DownloadItem): Long
@@ -37,7 +55,7 @@ interface DownloadDao {
     @Query("UPDATE downloads SET retryOnReconnect = 0 WHERE id = :id")
     suspend fun clearRetryOnReconnect(id: Long)
 
-    @Query("SELECT * FROM downloads WHERE status = 'FAILED' AND retryOnReconnect = 1")
+    @Query("SELECT * FROM downloads WHERE status = 'FAILED' AND retryOnReconnect = 1 ORDER BY queuePosition ASC, createdAt ASC")
     suspend fun retryable(): List<DownloadItem>
 
     @Query("UPDATE downloads SET status = 'COMPLETED', downloadedBytes = :bytes, totalBytes = :bytes, error = NULL WHERE id = :id")
@@ -49,7 +67,7 @@ interface DownloadDao {
     @Query("UPDATE downloads SET status = 'PAUSED' WHERE id = :id AND status IN ('QUEUED','DOWNLOADING')")
     suspend fun pause(id: Long)
 
-    @Query("SELECT id FROM downloads WHERE status IN ('QUEUED','DOWNLOADING')")
+    @Query("SELECT id FROM downloads WHERE status IN ('QUEUED','DOWNLOADING') ORDER BY queuePosition ASC, createdAt ASC")
     suspend fun interruptedIds(): List<Long>
 
     /** Called on app start: anything left "running" belongs to a dead process. */

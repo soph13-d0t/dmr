@@ -29,7 +29,7 @@ fun DrmApp(vm: MainViewModel, prefillUrl: String?, onPrefillConsumed: () -> Unit
             vm = vm,
             tabs = browserTabs,
             onUrlChange = { browserUrl = it },
-            onDownload = { url -> vm.add(url, "") },
+            onDownload = { url, headers -> vm.add(url, "", headers) },
             onBackAtRoot = { screen = Screen.DOWNLOADS }
         )
 

@@ -3,10 +3,14 @@ package com.s0ph13.drm.ui
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.app.DatePickerDialog
+import android.app.TimePickerDialog
 import android.net.Uri
 import android.text.format.Formatter
 import android.webkit.MimeTypeMap
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,6 +26,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Search
@@ -48,6 +53,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -60,6 +66,9 @@ import com.s0ph13.drm.download.etaSeconds
 import com.s0ph13.drm.download.formatDuration
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.File
+import java.text.DateFormat
+import java.util.Calendar
+import java.util.Date
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -76,7 +85,24 @@ fun DownloadsScreen(
     val downloadFilter by vm.downloadFilter.collectAsStateWithLifecycle()
     val speeds by vm.speeds.collectAsStateWithLifecycle()
     var showAdd by remember { mutableStateOf(false) }
+    var showImport by remember { mutableStateOf(false) }
     val context = LocalContext.current
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        if (uri != null) {
+            val ok = runCatching {
+                context.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { writer ->
+                    items.forEach { writer.appendLine(it.url) }
+                } ?: error("Cannot open export file")
+            }.isSuccess
+            Toast.makeText(
+                context,
+                if (ok) "Exported ${items.size} links" else "Export failed",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
 
     LaunchedEffect(prefillUrl) { if (prefillUrl != null) showAdd = true }
 
@@ -85,6 +111,11 @@ fun DownloadsScreen(
             TopAppBar(
                 title = { Text("Downloads") },
                 actions = {
+                    TextButton(
+                        onClick = { exportLauncher.launch("downloads.txt") },
+                        enabled = items.isNotEmpty()
+                    ) { Text("Export") }
+                    TextButton(onClick = { showImport = true }) { Text("Import") }
                     IconButton(onClick = onOpenBrowser) {
                         Icon(Icons.Default.Search, contentDescription = "Browser")
                     }
@@ -145,6 +176,9 @@ fun DownloadsScreen(
                             speedBps = speeds[item.id],
                             onPause = { vm.pause(item.id) },
                             onResume = { vm.resume(item.id) },
+                            onStartNow = { vm.startNow(item.id) },
+                            onMoveUp = { vm.moveQueue(item.id, -1) },
+                            onMoveDown = { vm.moveQueue(item.id, 1) },
                             onRemove = { vm.remove(item.id) },
                             onOpen = { openFile(context, item) }
                         )
@@ -158,10 +192,21 @@ fun DownloadsScreen(
         AddDialog(
             initialUrl = prefillUrl ?: "",
             onDismiss = { showAdd = false; onPrefillConsumed() },
-            onConfirm = { url, name ->
-                vm.add(url, name)
+            onConfirm = { url, name, headers, scheduledAt ->
+                vm.add(url, name, headers, scheduledAt)
                 showAdd = false
                 onPrefillConsumed()
+            }
+        )
+    }
+
+    if (showImport) {
+        ImportDialog(
+            onDismiss = { showImport = false },
+            onConfirm = { urls ->
+                vm.addBatch(urls)
+                Toast.makeText(context, "Added ${urls.size} downloads", Toast.LENGTH_SHORT).show()
+                showImport = false
             }
         )
     }
@@ -173,6 +218,9 @@ private fun DownloadRow(
     speedBps: Long?,
     onPause: () -> Unit,
     onResume: () -> Unit,
+    onStartNow: () -> Unit,
+    onMoveUp: () -> Unit,
+    onMoveDown: () -> Unit,
     onRemove: () -> Unit,
     onOpen: () -> Unit
 ) {
@@ -202,8 +250,11 @@ private fun DownloadRow(
             val done = Formatter.formatShortFileSize(context, item.downloadedBytes)
             val total = if (item.totalBytes > 0) Formatter.formatShortFileSize(context, item.totalBytes) else "?"
             val label = when (item.status) {
-                Status.QUEUED -> "Queued"
+                Status.QUEUED -> item.error?.let { "Queued: $it" } ?: "Queued"
                 Status.DOWNLOADING -> "Downloading"
+                Status.SCHEDULED -> "Scheduled for ${
+                    DateFormat.getDateTimeInstance().format(Date(item.scheduledAt ?: 0L))
+                }"
                 Status.PAUSED -> "Paused"
                 Status.COMPLETED -> "Completed"
                 Status.FAILED -> buildString {
@@ -226,7 +277,15 @@ private fun DownloadRow(
 
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 when (item.status) {
-                    Status.QUEUED, Status.DOWNLOADING -> TextButton(onClick = onPause) { Text("Pause") }
+                    Status.QUEUED -> {
+                        TextButton(onClick = onMoveUp) { Text("Up") }
+                        TextButton(onClick = onMoveDown) { Text("Down") }
+                        TextButton(onClick = onPause) { Text("Pause") }
+                    }
+                    Status.DOWNLOADING -> TextButton(onClick = onPause) { Text("Pause") }
+                    Status.SCHEDULED -> {
+                        TextButton(onClick = onStartNow) { Text("Start now") }
+                    }
                     Status.PAUSED -> TextButton(onClick = onResume) { Text("Resume") }
                     Status.FAILED -> TextButton(onClick = onResume) { Text("Retry") }
                     Status.COMPLETED -> TextButton(onClick = onOpen) { Text("Open") }
@@ -243,19 +302,34 @@ private fun DownloadRow(
 private fun AddDialog(
     initialUrl: String,
     onDismiss: () -> Unit,
-    onConfirm: (url: String, name: String) -> Unit
+    onConfirm: (url: String, name: String, headers: Map<String, String>, scheduledAt: Long?) -> Unit
 ) {
     var url by remember { mutableStateOf(initialUrl) }
     var name by remember { mutableStateOf("") }
+    var headersText by remember { mutableStateOf("") }
+    var scheduledAt by remember { mutableStateOf<Long?>(null) }
     var showHttpWarning by remember { mutableStateOf(false) }
+    val context = LocalContext.current
     val valid = url.trim().toHttpUrlOrNull() != null
     val insecure = url.trim().toHttpUrlOrNull()?.scheme == "http"
+
+    fun submit() {
+        onConfirm(
+            url.trim(),
+            name.trim(),
+            parseHeaderLines(headersText),
+            scheduledAt
+        )
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("New download") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 OutlinedTextField(
                     value = url,
                     onValueChange = { url = it },
@@ -270,12 +344,36 @@ private fun AddDialog(
                     label = { Text("File name (optional)") },
                     singleLine = true
                 )
+                OutlinedTextField(
+                    value = headersText,
+                    onValueChange = { headersText = it },
+                    label = { Text("Custom headers (optional)") },
+                    supportingText = { Text("One Name: value pair per line.") },
+                    minLines = 2,
+                    maxLines = 4
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(
+                        onClick = {
+                            pickSchedule(context) { scheduledAt = it }
+                        }
+                    ) {
+                        Text(
+                            scheduledAt?.let {
+                                DateFormat.getDateTimeInstance().format(Date(it))
+                            } ?: "Schedule"
+                        )
+                    }
+                    if (scheduledAt != null) {
+                        TextButton(onClick = { scheduledAt = null }) { Text("Clear") }
+                    }
+                }
             }
         },
         confirmButton = {
             TextButton(
                 onClick = {
-                    if (insecure) showHttpWarning = true else onConfirm(url.trim(), name.trim())
+                    if (insecure) showHttpWarning = true else submit()
                 },
                 enabled = valid
             ) {
@@ -299,7 +397,7 @@ private fun AddDialog(
                 TextButton(
                     onClick = {
                         showHttpWarning = false
-                        onConfirm(url.trim(), name.trim())
+                        submit()
                     }
                 ) {
                     Text("Continue")
@@ -310,6 +408,101 @@ private fun AddDialog(
             }
         )
     }
+}
+
+@Composable
+private fun ImportDialog(
+    onDismiss: () -> Unit,
+    onConfirm: (List<String>) -> Unit
+) {
+    var text by remember { mutableStateOf("") }
+    val clipboard = LocalClipboardManager.current
+    val urls = parseUrls(text)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Import links") },
+        text = {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    label = { Text("One URL per line") },
+                    minLines = 6,
+                    maxLines = 10,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri)
+                )
+                TextButton(
+                    onClick = {
+                        clipboard.getText()?.text?.let { pasted ->
+                            text = if (text.isBlank()) pasted else "$text\n$pasted"
+                        }
+                    }
+                ) {
+                    Text("Paste from clipboard")
+                }
+                if (urls.isNotEmpty()) {
+                    Text("${urls.size} valid link(s)", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(urls) }, enabled = urls.isNotEmpty()) {
+                Text("Add")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
+}
+
+private fun parseUrls(text: String): List<String> =
+    text.lineSequence()
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .mapNotNull { it.toHttpUrlOrNull()?.toString() }
+        .distinct()
+        .toList()
+
+private fun parseHeaderLines(text: String): Map<String, String> =
+    text.lineSequence().mapNotNull { line ->
+        val separator = line.indexOf(':')
+        if (separator <= 0) return@mapNotNull null
+        val name = line.substring(0, separator).trim()
+        val value = line.substring(separator + 1).trim()
+        if (name.isEmpty() || value.isEmpty()) null else name to value
+    }.toMap()
+
+private fun pickSchedule(context: Context, onPicked: (Long) -> Unit) {
+    val now = Calendar.getInstance()
+    DatePickerDialog(
+        context,
+        { _, year, month, day ->
+            val selected = Calendar.getInstance().apply {
+                set(Calendar.YEAR, year)
+                set(Calendar.MONTH, month)
+                set(Calendar.DAY_OF_MONTH, day)
+            }
+            TimePickerDialog(
+                context,
+                { _, hour, minute ->
+                    selected.set(Calendar.HOUR_OF_DAY, hour)
+                    selected.set(Calendar.MINUTE, minute)
+                    selected.set(Calendar.SECOND, 0)
+                    selected.set(Calendar.MILLISECOND, 0)
+                    onPicked(selected.timeInMillis)
+                },
+                now.get(Calendar.HOUR_OF_DAY),
+                now.get(Calendar.MINUTE),
+                false
+            ).show()
+        },
+        now.get(Calendar.YEAR),
+        now.get(Calendar.MONTH),
+        now.get(Calendar.DAY_OF_MONTH)
+    ).show()
 }
 
 private fun openFile(context: Context, item: DownloadItem) {
