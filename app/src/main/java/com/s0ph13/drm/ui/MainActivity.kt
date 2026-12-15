@@ -5,7 +5,6 @@ import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
-import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.os.Bundle
@@ -14,10 +13,12 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.toArgb
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.s0ph13.drm.data.AppTheme
@@ -46,8 +47,9 @@ class MainActivity : ComponentActivity() {
         setContent {
             val theme by vm.theme.collectAsStateWithLifecycle()
             val dark = theme.isDark()
-            LaunchedEffect(dark) {
-                window.setBackgroundDrawable(ColorDrawable(if (dark) Color.BLACK else Color.WHITE))
+            val background = theme.colorScheme(isSystemInDarkTheme()).background.toArgb()
+            LaunchedEffect(dark, background) {
+                window.setBackgroundDrawable(ColorDrawable(background))
                 WindowCompat.getInsetsController(window, window.decorView).apply {
                     isAppearanceLightStatusBars = !dark
                     isAppearanceLightNavigationBars = !dark
@@ -63,16 +65,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** Matches the Compose surface so a cold start doesn't flash white on a dark theme. */
+    /** Matches the Compose surface so a cold start doesn't flash the wrong background. */
     private fun applyWindowBackground(theme: AppTheme) {
         val night = resources.configuration.uiMode and
             Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
-        val dark = when (theme) {
-            AppTheme.AMOLED -> true
-            AppTheme.LIGHT -> false
-            AppTheme.SYSTEM -> night
-        }
-        window.setBackgroundDrawable(ColorDrawable(if (dark) Color.BLACK else Color.WHITE))
+        window.setBackgroundDrawable(ColorDrawable(theme.colorScheme(night).background.toArgb()))
     }
 
     override fun onResume() {
