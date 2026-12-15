@@ -312,8 +312,7 @@ fun BrowserScreen(
     tabs: BrowserTabs,
     onUrlChange: (String) -> Unit,
     onDownload: (String) -> Unit,
-    onBackAtRoot: () -> Unit,
-    bottomBar: @Composable () -> Unit
+    onBackAtRoot: () -> Unit
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
@@ -676,8 +675,7 @@ fun BrowserScreen(
                     }
                 }
             }
-        },
-        bottomBar = bottomBar
+        }
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
             if (active.incognito) {
