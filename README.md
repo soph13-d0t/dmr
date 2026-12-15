@@ -13,6 +13,15 @@ A small, modern download manager for Android.
 - Share a link from any app into the manager
 - Search downloads by file name or URL and filter by active, paused, completed, or failed status
 - Built-in browser: browse the web inside the app and tap a link to download it; the address bar accepts a URL or a search term
+- Multiple browser tabs with a tab switcher; each tab keeps its own history and scroll position when you switch tabs or go to Downloads
+- Media sniffing: the browser detects video/audio/HLS resources on a page and offers them in a download sheet from a floating badge
+- Long-press a link or image for Download link / Download image, Open in new tab, Copy link, or Share link
+- Browser menu: Bookmarks, History, Find in page, Desktop site, Home, Open in external browser, Share link, and Copy link
+- Bookmarks and history are stored in Room and can be opened, deleted, or cleared from their browser sheets
+- Desktop-site mode switches the WebView user agent and reloads the page
+- Links that open a new window (`target="_blank"`, `window.open`) stay in the browser, so their downloads still reach the queue
+- `intent://`, `mailto:`, `tel:` and other app links open the matching app, with the browser fallback URL honored when none is installed
+- Downloads reuse the browser's cookies, so files behind a login download successfully
 - Handle `http`/`https` links: pick drm in the link "Open with" chooser to open the Add dialog prefilled
 - Warns and asks for confirmation before downloading over plain HTTP
 - Uses the server's file name from `Content-Disposition` when you don't type one (including RFC 5987 `filename*`), otherwise infers the extension from `Content-Type`; a name you type is kept
@@ -62,19 +71,27 @@ For local release builds, put `storeFile`, `storePassword`, `keyAlias`, and `key
 ```
 app/src/main/java/com/s0ph13/drm/
   App.kt                        Application: DB (with migrations), engine, notification channel
-  data/                         Room entity, DAO, database + migrations, settings (download folder)
+  data/                         Room entities, DAOs, database + migrations, settings
+  data/Bookmark.kt              Browser bookmark entity
+  data/HistoryEntry.kt          Browser history entity
+  data/BookmarkDao.kt           Bookmark queries
+  data/HistoryDao.kt            History queries
   download/DownloadEngine.kt    Download logic (resume, validators, queue, pause, publishing)
   download/DownloadService.kt   Foreground service + aggregate notification
+  download/WebViewCookieJar.kt  Shares the in-app browser's cookies with downloads
   download/ContentDisposition.kt HTTP file-name parsing (RFC 6266 / RFC 5987)
   download/ContentType.kt       Extension inference from `Content-Type`
   download/SpeedTracker.kt      Smoothed speed, ETA and duration formatting
   ui/                           Compose screen, ViewModel, MainActivity
   ui/DrmApp.kt                  Root: bottom navigation between downloads and the browser
-  ui/BrowserScreen.kt           In-app WebView browser; page downloads feed the queue
+  ui/BrowserScreen.kt           Multi-tab WebView browser, media sniffing, bookmarks/history, find-in-page, desktop mode
+  ui/BrowserUrls.kt             Address-bar URL/search normalization
   ui/Theme.kt                   Light, dark and AMOLED color schemes
-app/src/test/java/com/s0ph13/drm/download/
-  ContentDispositionTest.kt     Unit tests for header parsing
-  ContentTypeTest.kt            Unit tests for content-type parsing
+app/src/test/java/com/s0ph13/drm/
+  download/ContentDispositionTest.kt  Unit tests for header parsing
+  download/ContentTypeTest.kt         Unit tests for content-type parsing
+  ui/BrowserUrlsTest.kt               Unit tests for address-bar parsing
+  ui/BrowserMediaTest.kt              Unit tests for media detection
 ```
 
 ## roadmap

@@ -7,7 +7,9 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.s0ph13.drm.App
 import com.s0ph13.drm.data.AppTheme
+import com.s0ph13.drm.data.Bookmark
 import com.s0ph13.drm.data.DownloadItem
+import com.s0ph13.drm.data.HistoryEntry
 import com.s0ph13.drm.data.Status
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -67,6 +69,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Whether downloads interrupted by a previous run resume automatically on app start. */
     val autoResume: StateFlow<Boolean> get() = container.settings.autoResume
 
+    val bookmarks: StateFlow<List<Bookmark>> = container.db.bookmarkDao().observeAll()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val history: StateFlow<List<HistoryEntry>> = container.db.historyDao().observeRecent()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
     fun setTheme(theme: AppTheme) = container.settings.setTheme(theme)
 
     fun setAutoResume(enabled: Boolean) = container.settings.setAutoResume(enabled)
@@ -99,6 +107,38 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun add(url: String, name: String) {
         viewModelScope.launch { engine.enqueue(url, name) }
+    }
+
+    fun addBookmark(url: String, title: String) {
+        if (url.isBlank()) return
+        viewModelScope.launch {
+            val dao = container.db.bookmarkDao()
+            if (dao.countForUrl(url) == 0) {
+                dao.insert(Bookmark(title = title.ifBlank { url }, url = url))
+            }
+        }
+    }
+
+    fun removeBookmark(id: Long) {
+        viewModelScope.launch { container.db.bookmarkDao().delete(id) }
+    }
+
+    fun recordHistory(url: String, title: String) {
+        if (url.isBlank()) return
+        viewModelScope.launch {
+            val dao = container.db.historyDao()
+            dao.deleteUrl(url)
+            dao.insert(HistoryEntry(title = title.ifBlank { url }, url = url))
+            dao.trim()
+        }
+    }
+
+    fun removeHistory(id: Long) {
+        viewModelScope.launch { container.db.historyDao().delete(id) }
+    }
+
+    fun clearHistory() {
+        viewModelScope.launch { container.db.historyDao().clear() }
     }
 
     fun pause(id: Long) = engine.pause(id)
