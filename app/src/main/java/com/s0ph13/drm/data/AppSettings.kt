@@ -24,17 +24,40 @@ enum class BrowserSidebarAction(val id: String, val label: String) {
     FORWARD("forward", "Forward"),
     RELOAD("reload", "Reload / stop"),
     HOME("home", "Home"),
+    NEW_TAB("new_tab", "New tab"),
+    TABS("tabs", "Tabs"),
     FIND("find", "Find in page"),
+    BOOKMARKS("bookmarks", "Bookmarks"),
+    ADD_BOOKMARK("add_bookmark", "Bookmark page"),
+    HISTORY("history", "History"),
     DESKTOP("desktop", "Desktop site"),
+    USER_AGENT("user_agent", "User agent"),
+    AUTO_REFRESH("auto_refresh", "Auto refresh"),
     DOWNLOAD_ALL("download_all", "Download all links"),
+    MEDIA("media", "Page media"),
     COPY("copy", "Copy URL"),
+    PASTE_GO("paste_go", "Paste and go"),
+    VIEW_SOURCE("view_source", "View source"),
+    SAVE_PAGE("save_page", "Save page"),
     SHARE("share", "Share page"),
     EXTERNAL("external", "Open external"),
     DOWNLOADS("downloads", "Downloads")
 }
 
 val DEFAULT_BROWSER_SIDEBAR_ACTIONS: Set<String> =
-    BrowserSidebarAction.entries.map { it.id }.toSet()
+    BrowserSidebarAction.entries
+        .filterNot {
+            it == BrowserSidebarAction.AUTO_REFRESH || it == BrowserSidebarAction.USER_AGENT
+        }
+        .map { it.id }
+        .toSet()
+
+/** How the browser identifies itself to sites. */
+enum class UserAgentMode(val label: String) {
+    MOBILE("Mobile"),
+    DESKTOP("Desktop"),
+    CUSTOM("Custom")
+}
 
 /**
  * User preferences: the download folder (a Storage Access Framework tree Uri,
@@ -72,6 +95,8 @@ class AppSettings(context: Context) {
     private val _adBlockLastUpdate = MutableStateFlow(prefs.getLong(KEY_AD_BLOCK_LAST_UPDATE, 0L))
     private val _popupBlockingEnabled = MutableStateFlow(prefs.getBoolean(KEY_POPUP_BLOCKING, true))
     private val _sidebarActions = MutableStateFlow(readSidebarActions())
+    private val _uaMode = MutableStateFlow(readUaMode())
+    private val _customUserAgent = MutableStateFlow(prefs.getString(KEY_CUSTOM_UA, "").orEmpty())
 
     val downloadTreeUri: StateFlow<String?> = _downloadTreeUri.asStateFlow()
     val theme: StateFlow<AppTheme> = _theme.asStateFlow()
@@ -116,6 +141,12 @@ class AppSettings(context: Context) {
 
     /** IDs of the actions shown in the browser quick-access rail. */
     val sidebarActions: StateFlow<Set<String>> = _sidebarActions.asStateFlow()
+
+    /** User-agent identity used by the browser. */
+    val uaMode: StateFlow<UserAgentMode> = _uaMode.asStateFlow()
+
+    /** Custom user-agent string used when [uaMode] is [UserAgentMode.CUSTOM]. */
+    val customUserAgent: StateFlow<String> = _customUserAgent.asStateFlow()
 
     fun setDownloadTreeUri(uri: String?) {
         prefs.edit().apply {
@@ -219,9 +250,25 @@ class AppSettings(context: Context) {
         _sidebarActions.value = copy
     }
 
+    fun setUaMode(mode: UserAgentMode) {
+        prefs.edit().putString(KEY_UA_MODE, mode.name).apply()
+        _uaMode.value = mode
+    }
+
+    fun setCustomUserAgent(value: String) {
+        val trimmed = value.trim()
+        prefs.edit().putString(KEY_CUSTOM_UA, trimmed).apply()
+        _customUserAgent.value = trimmed
+    }
+
     private fun readTheme(): AppTheme {
         val name = prefs.getString(KEY_THEME, null) ?: return AppTheme.SYSTEM
         return AppTheme.entries.firstOrNull { it.name == name } ?: AppTheme.SYSTEM
+    }
+
+    private fun readUaMode(): UserAgentMode {
+        val name = prefs.getString(KEY_UA_MODE, null) ?: return UserAgentMode.MOBILE
+        return UserAgentMode.entries.firstOrNull { it.name == name } ?: UserAgentMode.MOBILE
     }
 
     private fun readSidebarActions(): Set<String> =
@@ -246,6 +293,8 @@ class AppSettings(context: Context) {
         const val KEY_AD_BLOCK_LAST_UPDATE = "browser_ad_block_last_update"
         const val KEY_POPUP_BLOCKING = "browser_popup_blocking"
         const val KEY_SIDEBAR_ACTIONS = "browser_sidebar_actions"
+        const val KEY_UA_MODE = "browser_user_agent_mode"
+        const val KEY_CUSTOM_UA = "browser_custom_user_agent"
     }
 }
 

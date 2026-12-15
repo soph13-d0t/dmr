@@ -17,6 +17,7 @@ import android.os.Bundle
 import android.os.Message
 import android.view.ViewGroup
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -53,25 +54,34 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Autorenew
+import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Create
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.DownloadForOffline
 import androidx.compose.material.icons.filled.FileDownload
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Tab
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -89,6 +99,7 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -127,19 +138,32 @@ import com.s0ph13.drm.browser.extractors.SiteExtractorRegistry
 import com.s0ph13.drm.data.Bookmark
 import com.s0ph13.drm.data.BrowserSidebarAction
 import com.s0ph13.drm.data.HistoryEntry
+import com.s0ph13.drm.data.UserAgentMode
 import com.s0ph13.drm.data.UserScript
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONTokener
 import java.io.ByteArrayInputStream
+import java.io.File
 
 const val BROWSER_HOME_URL = "https://duckduckgo.com/"
 
 private const val DESKTOP_USER_AGENT =
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) " +
         "Chrome/124.0.0.0 Safari/537.36"
+
+private fun userAgentFor(
+    mode: UserAgentMode,
+    custom: String,
+    default: String
+): String = when (mode) {
+    UserAgentMode.MOBILE -> default
+    UserAgentMode.DESKTOP -> DESKTOP_USER_AGENT
+    UserAgentMode.CUSTOM -> custom.trim().ifBlank { default }
+}
 
 private const val MAX_MEDIA_ITEMS = 50
 private const val MAX_GRABBER_ITEMS = 1000
@@ -234,6 +258,7 @@ class BrowserTab(val id: Int, startUrl: String, val incognito: Boolean = false) 
     var pendingHttpDownload by mutableStateOf<String?>(null)
     var media by mutableStateOf<List<MediaItem>>(emptyList())
     var blockedCount by mutableIntStateOf(0)
+    var autoRefreshSec by mutableIntStateOf(0)
     var generation by mutableIntStateOf(0)
 
     fun addMedia(item: MediaItem) {
@@ -310,6 +335,8 @@ fun BrowserScreen(
     val adBlockLastUpdate by vm.adBlockLastUpdate.collectAsStateWithLifecycle()
     val popupBlockingEnabled by vm.popupBlockingEnabled.collectAsStateWithLifecycle()
     val sidebarActions by vm.sidebarActions.collectAsStateWithLifecycle()
+    val uaMode by vm.uaMode.collectAsStateWithLifecycle()
+    val customUserAgent by vm.customUserAgent.collectAsStateWithLifecycle()
     val userScripts by vm.userScripts.collectAsStateWithLifecycle()
     val currentAdBlock by rememberUpdatedState(adBlockEnabled)
     val currentPopupBlocking by rememberUpdatedState(popupBlockingEnabled)
@@ -331,6 +358,7 @@ fun BrowserScreen(
     var desktopMode by rememberSaveable { mutableStateOf(tabs.desktopMode) }
     var showUserScripts by remember { mutableStateOf(false) }
     var showGrabber by remember { mutableStateOf(false) }
+    var showUaDialog by remember { mutableStateOf(false) }
     var grabberItems by remember { mutableStateOf<List<GrabberItem>>(emptyList()) }
     var grabberSelected by remember { mutableStateOf<Set<String>>(emptySet()) }
     var grabberFilter by remember { mutableStateOf(GrabberFilter.ALL) }
@@ -462,13 +490,107 @@ fun BrowserScreen(
     fun setDesktopMode(enabled: Boolean) {
         desktopMode = enabled
         tabs.desktopMode = enabled
-        browserView.view?.let { view ->
-            view.settings.userAgentString = if (enabled) DESKTOP_USER_AGENT else null
-            view.reload()
-        }
+        vm.setUaMode(if (enabled) UserAgentMode.DESKTOP else UserAgentMode.MOBILE)
     }
 
     fun toggleDesktopMode() = setDesktopMode(!desktopMode)
+
+    fun addCurrentBookmark() {
+        if (active.incognito) {
+            Toast.makeText(context, "Bookmarks are off in incognito tabs", Toast.LENGTH_SHORT)
+                .show()
+            return
+        }
+        if (!isHttpUrl(active.url)) return
+        vm.addBookmark(active.url, active.title)
+        Toast.makeText(context, "Bookmark added", Toast.LENGTH_SHORT).show()
+    }
+
+    fun pasteAndGo() {
+        val clipboard = context.getSystemService(ClipboardManager::class.java)
+        val text = clipboard?.primaryClip
+            ?.takeIf { it.itemCount > 0 }
+            ?.getItemAt(0)
+            ?.coerceToText(context)
+            ?.toString()
+            ?.trim()
+        if (text.isNullOrBlank()) {
+            Toast.makeText(context, "Clipboard is empty", Toast.LENGTH_SHORT).show()
+        } else {
+            navigate(text)
+        }
+    }
+
+    fun viewSource() {
+        if (!isHttpUrl(active.url)) return
+        newTab("view-source:${active.url}")
+    }
+
+    fun savePage() {
+        val view = browserView.view
+        if (view == null) {
+            Toast.makeText(context, "Page isn't ready", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val safeTitle = active.title
+            .replace(Regex("[^A-Za-z0-9._-]+"), "_")
+            .trim('_')
+            .ifBlank { "page" }
+            .take(60)
+        val dir = File(context.filesDir, "saved_pages").apply { mkdirs() }
+        val file = File(dir, "${safeTitle}_${System.currentTimeMillis()}.mht")
+        view.saveWebArchive(file.absolutePath, false, object : ValueCallback<String> {
+            override fun onReceiveValue(value: String?) {
+                val message = if (value != null) {
+                    "Saved ${file.name}"
+                } else {
+                    "Could not save page"
+                }
+                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+            }
+        })
+    }
+
+    fun cycleAutoRefresh() {
+        active.autoRefreshSec = when (active.autoRefreshSec) {
+            0 -> 15
+            15 -> 30
+            30 -> 60
+            else -> 0
+        }
+        val message = if (active.autoRefreshSec == 0) {
+            "Auto refresh off"
+        } else {
+            "Auto refresh every ${active.autoRefreshSec}s"
+        }
+        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+    }
+
+    LaunchedEffect(uaMode, customUserAgent) {
+        desktopMode = uaMode == UserAgentMode.DESKTOP
+        tabs.desktopMode = desktopMode
+        browserView.view?.let { view ->
+            val userAgent = userAgentFor(
+                uaMode,
+                customUserAgent,
+                WebSettings.getDefaultUserAgent(context)
+            )
+            if (view.settings.userAgentString != userAgent) {
+                view.settings.userAgentString = userAgent
+                view.reload()
+            }
+        }
+    }
+
+    LaunchedEffect(active.id, active.autoRefreshSec) {
+        val seconds = active.autoRefreshSec
+        if (seconds > 0) {
+            while (true) {
+                delay(seconds * 1000L)
+                reload()
+            }
+        }
+    }
 
     fun toggleFindBar() {
         if (showFindBar) {
@@ -752,7 +874,11 @@ fun BrowserScreen(
                                         mediaPlaybackRequiresUserGesture = true
                                         javaScriptCanOpenWindowsAutomatically = false
                                         setSupportMultipleWindows(true)
-                                        userAgentString = if (desktopMode) DESKTOP_USER_AGENT else null
+                                        userAgentString = userAgentFor(
+                                            uaMode,
+                                            customUserAgent,
+                                            WebSettings.getDefaultUserAgent(ctx)
+                                        )
                                     }
 
                                     view.webViewClient = object : WebViewClient() {
@@ -1020,11 +1146,24 @@ fun BrowserScreen(
                             if (active.loading) browserView.view?.stopLoading() else reload()
                         },
                         onHome = { navigate(BROWSER_HOME_URL) },
+                        onNewTab = { newTab() },
+                        onTabs = { showTabs = true },
                         onFind = ::toggleFindBar,
+                        onBookmarks = { showBookmarks = true },
+                        onAddBookmark = ::addCurrentBookmark,
+                        onHistory = { showHistory = true },
                         desktopMode = desktopMode,
                         onToggleDesktop = ::toggleDesktopMode,
+                        onUserAgent = { showUaDialog = true },
+                        autoRefreshSec = active.autoRefreshSec,
+                        onAutoRefresh = ::cycleAutoRefresh,
                         onDownloadAll = ::collectPageResources,
+                        onMedia = { showMedia = true },
+                        mediaAvailable = active.media.isNotEmpty(),
                         onCopyUrl = { copyLink(context, input) },
+                        onPasteGo = ::pasteAndGo,
+                        onViewSource = ::viewSource,
+                        onSavePage = ::savePage,
                         onShare = { shareLink(context, tabs.active.url) },
                         onOpenExternal = { openInAnotherApp(context, tabs.active.url) },
                         onDownloads = { currentOnBackAtRoot() }
@@ -1280,6 +1419,16 @@ fun BrowserScreen(
             onDelete = { entry -> vm.removeHistory(entry.id) },
             onClear = { vm.clearHistory() },
             onDismiss = { showHistory = false }
+        )
+    }
+
+    if (showUaDialog) {
+        UserAgentDialog(
+            mode = uaMode,
+            customUserAgent = customUserAgent,
+            onModeChange = vm::setUaMode,
+            onCustomUserAgentChange = vm::setCustomUserAgent,
+            onDismiss = { showUaDialog = false }
         )
     }
 
@@ -1604,11 +1753,24 @@ private fun BrowserSidebar(
     onForward: () -> Unit,
     onReloadOrStop: () -> Unit,
     onHome: () -> Unit,
+    onNewTab: () -> Unit,
+    onTabs: () -> Unit,
     onFind: () -> Unit,
+    onBookmarks: () -> Unit,
+    onAddBookmark: () -> Unit,
+    onHistory: () -> Unit,
     desktopMode: Boolean,
     onToggleDesktop: () -> Unit,
+    onUserAgent: () -> Unit,
+    autoRefreshSec: Int,
+    onAutoRefresh: () -> Unit,
     onDownloadAll: () -> Unit,
+    onMedia: () -> Unit,
+    mediaAvailable: Boolean,
     onCopyUrl: () -> Unit,
+    onPasteGo: () -> Unit,
+    onViewSource: () -> Unit,
+    onSavePage: () -> Unit,
     onShare: () -> Unit,
     onOpenExternal: () -> Unit,
     onDownloads: () -> Unit
@@ -1679,11 +1841,46 @@ private fun BrowserSidebar(
                             onClick = onHome
                         )
                     }
+                    if (BrowserSidebarAction.NEW_TAB.id in visibleActions) {
+                        SidebarButton(
+                            icon = Icons.Default.Add,
+                            contentDescription = "New tab",
+                            onClick = onNewTab
+                        )
+                    }
+                    if (BrowserSidebarAction.TABS.id in visibleActions) {
+                        SidebarButton(
+                            icon = Icons.Default.Tab,
+                            contentDescription = "Tabs",
+                            onClick = onTabs
+                        )
+                    }
                     if (BrowserSidebarAction.FIND.id in visibleActions) {
                         SidebarButton(
                             icon = Icons.Default.Search,
                             contentDescription = "Find in page",
                             onClick = onFind
+                        )
+                    }
+                    if (BrowserSidebarAction.BOOKMARKS.id in visibleActions) {
+                        SidebarButton(
+                            icon = Icons.Default.Star,
+                            contentDescription = "Bookmarks",
+                            onClick = onBookmarks
+                        )
+                    }
+                    if (BrowserSidebarAction.ADD_BOOKMARK.id in visibleActions) {
+                        SidebarButton(
+                            icon = Icons.Default.BookmarkAdd,
+                            contentDescription = "Bookmark page",
+                            onClick = onAddBookmark
+                        )
+                    }
+                    if (BrowserSidebarAction.HISTORY.id in visibleActions) {
+                        SidebarButton(
+                            icon = Icons.Default.History,
+                            contentDescription = "History",
+                            onClick = onHistory
                         )
                     }
                     if (BrowserSidebarAction.DESKTOP.id in visibleActions) {
@@ -1694,6 +1891,21 @@ private fun BrowserSidebar(
                             onClick = onToggleDesktop
                         )
                     }
+                    if (BrowserSidebarAction.USER_AGENT.id in visibleActions) {
+                        SidebarButton(
+                            icon = Icons.Default.Person,
+                            contentDescription = "User agent",
+                            onClick = onUserAgent
+                        )
+                    }
+                    if (BrowserSidebarAction.AUTO_REFRESH.id in visibleActions) {
+                        SidebarButton(
+                            icon = Icons.Default.Autorenew,
+                            contentDescription = "Auto refresh",
+                            active = autoRefreshSec > 0,
+                            onClick = onAutoRefresh
+                        )
+                    }
                     if (BrowserSidebarAction.DOWNLOAD_ALL.id in visibleActions) {
                         SidebarButton(
                             icon = Icons.Default.DownloadForOffline,
@@ -1701,11 +1913,40 @@ private fun BrowserSidebar(
                             onClick = onDownloadAll
                         )
                     }
+                    if (BrowserSidebarAction.MEDIA.id in visibleActions) {
+                        SidebarButton(
+                            icon = Icons.Default.Movie,
+                            contentDescription = "Page media",
+                            enabled = mediaAvailable,
+                            onClick = onMedia
+                        )
+                    }
                     if (BrowserSidebarAction.COPY.id in visibleActions) {
                         SidebarButton(
                             icon = Icons.Default.ContentCopy,
                             contentDescription = "Copy URL",
                             onClick = onCopyUrl
+                        )
+                    }
+                    if (BrowserSidebarAction.PASTE_GO.id in visibleActions) {
+                        SidebarButton(
+                            icon = Icons.Default.PlayArrow,
+                            contentDescription = "Paste and go",
+                            onClick = onPasteGo
+                        )
+                    }
+                    if (BrowserSidebarAction.VIEW_SOURCE.id in visibleActions) {
+                        SidebarButton(
+                            icon = Icons.Default.Code,
+                            contentDescription = "View source",
+                            onClick = onViewSource
+                        )
+                    }
+                    if (BrowserSidebarAction.SAVE_PAGE.id in visibleActions) {
+                        SidebarButton(
+                            icon = Icons.Default.Save,
+                            contentDescription = "Save page",
+                            onClick = onSavePage
                         )
                     }
                     if (BrowserSidebarAction.SHARE.id in visibleActions) {
@@ -2061,6 +2302,55 @@ private fun FindDialog(
 }
 
 @Composable
+private fun UserAgentDialog(
+    mode: UserAgentMode,
+    customUserAgent: String,
+    onModeChange: (UserAgentMode) -> Unit,
+    onCustomUserAgentChange: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var custom by remember { mutableStateOf(customUserAgent) }
+    val applyAndDismiss = {
+        onCustomUserAgentChange(custom)
+        onDismiss()
+    }
+    AlertDialog(
+        onDismissRequest = applyAndDismiss,
+        title = { Text("User agent") },
+        text = {
+            Column {
+                UserAgentMode.entries.forEach { option ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .combinedClickable { onModeChange(option) },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(
+                            selected = mode == option,
+                            onClick = { onModeChange(option) }
+                        )
+                        Text(option.label)
+                    }
+                }
+                if (mode == UserAgentMode.CUSTOM) {
+                    OutlinedTextField(
+                        value = custom,
+                        onValueChange = { custom = it },
+                        label = { Text("Custom user agent") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = applyAndDismiss) { Text("Done") }
+        }
+    )
+}
+
+@Composable
 private fun BrowserCrashed(modifier: Modifier, onReload: () -> Unit, onHome: () -> Unit) {
     Column(
         modifier = modifier.padding(24.dp),
@@ -2084,7 +2374,8 @@ private fun isLoadableScheme(scheme: String?): Boolean =
     scheme.equals("http", ignoreCase = true) ||
         scheme.equals("https", ignoreCase = true) ||
         scheme.equals("about", ignoreCase = true) ||
-        scheme.equals("blob", ignoreCase = true)
+        scheme.equals("blob", ignoreCase = true) ||
+        scheme.equals("view-source", ignoreCase = true)
 
 private fun isHttpUrl(url: String): Boolean =
     url.startsWith("http://", ignoreCase = true) ||
