@@ -68,6 +68,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Whether downloads interrupted by a previous run resume automatically on app start. */
     val autoResume: StateFlow<Boolean> get() = container.settings.autoResume
+    val segmentedDownloads: StateFlow<Boolean> get() = container.settings.segmentedDownloads
+
+    val adBlockEnabled: StateFlow<Boolean> get() = container.settings.adBlockEnabled
+    val popupBlockingEnabled: StateFlow<Boolean> get() = container.settings.popupBlockingEnabled
+    val sidebarActions: StateFlow<Set<String>> get() = container.settings.sidebarActions
 
     val bookmarks: StateFlow<List<Bookmark>> = container.db.bookmarkDao().observeAll()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -78,6 +83,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun setTheme(theme: AppTheme) = container.settings.setTheme(theme)
 
     fun setAutoResume(enabled: Boolean) = container.settings.setAutoResume(enabled)
+    fun setSegmentedDownloads(enabled: Boolean) =
+        container.settings.setSegmentedDownloads(enabled)
+    fun setAdBlockEnabled(enabled: Boolean) = container.settings.setAdBlockEnabled(enabled)
+    fun setPopupBlockingEnabled(enabled: Boolean) =
+        container.settings.setPopupBlockingEnabled(enabled)
+    fun setSidebarAction(id: String, enabled: Boolean) =
+        container.settings.setSidebarAction(id, enabled)
     fun setSearchQuery(query: String) {
         _searchQuery.value = query
     }

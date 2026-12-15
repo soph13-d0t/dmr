@@ -83,6 +83,7 @@ fun DownloadsScreen(
     val folder by vm.downloadFolder.collectAsStateWithLifecycle()
     val theme by vm.theme.collectAsStateWithLifecycle()
     val autoResume by vm.autoResume.collectAsStateWithLifecycle()
+    val segmentedDownloads by vm.segmentedDownloads.collectAsStateWithLifecycle()
     var showAdd by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     val context = LocalContext.current
@@ -166,8 +167,10 @@ fun DownloadsScreen(
             theme = theme,
             folder = folder,
             autoResume = autoResume,
+            segmentedDownloads = segmentedDownloads,
             onThemeChange = vm::setTheme,
             onAutoResumeChange = vm::setAutoResume,
+            onSegmentedDownloadsChange = vm::setSegmentedDownloads,
             onChoose = { vm.setDownloadFolder(it); showSettings = false },
             onReset = { vm.resetDownloadFolder(); showSettings = false },
             onDismiss = { showSettings = false }
@@ -193,8 +196,10 @@ private fun SettingsDialog(
     theme: AppTheme,
     folder: String?,
     autoResume: Boolean,
+    segmentedDownloads: Boolean,
     onThemeChange: (AppTheme) -> Unit,
     onAutoResumeChange: (Boolean) -> Unit,
+    onSegmentedDownloadsChange: (Boolean) -> Unit,
     onChoose: (Uri) -> Unit,
     onReset: () -> Unit,
     onDismiss: () -> Unit
@@ -231,6 +236,20 @@ private fun SettingsDialog(
                         )
                     }
                     Switch(checked = autoResume, onCheckedChange = onAutoResumeChange)
+                }
+                HorizontalDivider()
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Multi-connection downloads", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "Use parallel HTTP range requests when the server supports them.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    Switch(
+                        checked = segmentedDownloads,
+                        onCheckedChange = onSegmentedDownloadsChange
+                    )
                 }
                 HorizontalDivider()
                 Text("Download location", style = MaterialTheme.typography.titleSmall)

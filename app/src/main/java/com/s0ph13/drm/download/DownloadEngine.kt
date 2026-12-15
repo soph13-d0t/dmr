@@ -21,17 +21,24 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -43,10 +50,12 @@ import java.io.OutputStream
 import java.net.ProtocolException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Runs downloads with HTTP Range resume, a parallelism limit, pause/resume/cancel.
- * State lives in Room; the UI and the foreground service just observe the database.
+ * Runs downloads with HTTP Range resume, optional parallel range requests, a parallelism
+ * limit, and pause/resume/cancel. State lives in Room; the UI and the foreground service
+ * just observe the database.
  */
 class DownloadEngine(
     private val context: Context,
@@ -155,6 +164,23 @@ class DownloadEngine(
         val file = File(item.filePath)
         dao.updateStatus(id, Status.DOWNLOADING, null)
         try {
+            when (val segmented = maybeSegmentedDownload(id, item, file)) {
+                SegmentResult.Completed -> return
+                is SegmentResult.Fallback -> {
+                    if (!transfer(id, item, segmented.file, resume = false)) {
+                        segmented.file.delete()
+                        segmented.file.createNewFile()
+                        transfer(
+                            id,
+                            item.copy(etag = null, lastModified = null),
+                            segmented.file,
+                            resume = false
+                        )
+                    }
+                    return
+                }
+                SegmentResult.NotAttempted -> Unit
+            }
             if (!transfer(id, item, file, resume = true)) {
                 // Server's copy changed since the partial was written: start over from byte 0.
                 file.delete()
@@ -174,6 +200,160 @@ class DownloadEngine(
             dao.fail(id, e.message ?: e.javaClass.simpleName, retryOnReconnect = false)
         } finally {
             _speeds.update { it - id }
+        }
+    }
+
+    /**
+     * Downloads a fresh file through several HTTP range requests. Returns [SegmentResult.NotAttempted]
+     * when the server does not support ranges, so the caller can use the normal single-stream path.
+     */
+    private suspend fun maybeSegmentedDownload(
+        id: Long,
+        item: DownloadItem,
+        file: File
+    ): SegmentResult {
+        if (!settings.segmentedDownloads.value || !file.exists() || file.length() != 0L) {
+            return SegmentResult.NotAttempted
+        }
+        val url = item.url.toHttpUrlOrNull() ?: return SegmentResult.NotAttempted
+        val probe = Request.Builder()
+            .url(url)
+            .header("Range", "bytes=0-0")
+            .header("Accept-Encoding", "identity")
+            .tag(
+                CleartextRedirectInterceptor.Origin::class.java,
+                CleartextRedirectInterceptor.Origin(url.scheme)
+            )
+            .build()
+        val response = try {
+            client.newCall(probe).execute()
+        } catch (e: IOException) {
+            return SegmentResult.NotAttempted
+        }
+        response.use {
+            if (it.code != 206) return SegmentResult.NotAttempted
+            val total = it.header("Content-Range")
+                ?.substringAfter('/', "-1")
+                ?.toLongOrNull()
+                ?: return SegmentResult.NotAttempted
+            if (total < MIN_SEGMENT_SIZE) return SegmentResult.NotAttempted
+
+            val (target, displayName) = applyFileName(id, item, file, it)
+            if (target.exists() && target.length() > 0) return SegmentResult.Fallback(target)
+            val etag = it.header("ETag")
+            val lastModified = it.header("Last-Modified")
+            dao.updateValidators(id, etag, lastModified)
+            val validator = item.copy(etag = etag, lastModified = lastModified)
+            it.body?.close()
+
+            val parent = target.parentFile ?: return SegmentResult.NotAttempted
+            val ranges = segmentRanges(total, SEGMENT_CONNECTIONS)
+            val parts = ranges.mapIndexed { index, _ ->
+                File(parent, "${target.name}.part$index")
+            }
+            parts.forEach { it.delete() }
+
+            val done = AtomicLong(0)
+            dao.updateProgress(id, 0, total)
+            val tracker = SpeedTracker(SystemClock.elapsedRealtime(), 0)
+            val progressJob = scope.launch {
+                while (isActive) {
+                    delay(PROGRESS_INTERVAL_MS)
+                    val bytes = done.get()
+                    val bps = tracker.sample(SystemClock.elapsedRealtime(), bytes)
+                    _speeds.update { it + (id to bps) }
+                    dao.updateProgress(id, bytes, total)
+                }
+            }
+            try {
+                try {
+                    coroutineScope {
+                        ranges.mapIndexed { index, range ->
+                            async {
+                                downloadRange(
+                                    url = url,
+                                    start = range.first,
+                                    end = range.last,
+                                    total = total,
+                                    part = parts[index],
+                                    validator = validator,
+                                    done = done
+                                )
+                            }
+                        }.awaitAll()
+                    }
+                } catch (e: SegmentUnsupportedException) {
+                    return SegmentResult.Fallback(target)
+                }
+
+                FileOutputStream(target, false).use { out ->
+                    parts.forEach { part ->
+                        part.inputStream().use { input ->
+                            input.copyTo(out, BUFFER_SIZE)
+                        }
+                    }
+                }
+                if (target.length() != total) throw IOException("Incomplete download")
+                withContext(NonCancellable) { progressJob.cancelAndJoin() }
+                dao.updateProgress(id, total, total)
+                finish(id, target, total, displayName)
+                return SegmentResult.Completed
+            } finally {
+                progressJob.cancel()
+                parts.forEach { it.delete() }
+            }
+        }
+    }
+
+    private suspend fun downloadRange(
+        url: okhttp3.HttpUrl,
+        start: Long,
+        end: Long,
+        total: Long,
+        part: File,
+        validator: DownloadItem,
+        done: AtomicLong
+    ) {
+        val request = Request.Builder()
+            .url(url)
+            .header("Range", "bytes=$start-$end")
+            .header("Accept-Encoding", "identity")
+            .apply {
+                ifRangeValidator(validator)?.let { header("If-Range", it) }
+            }
+            .tag(
+                CleartextRedirectInterceptor.Origin::class.java,
+                CleartextRedirectInterceptor.Origin(url.scheme)
+            )
+            .build()
+        client.newCall(request).execute().use { response ->
+            if (response.code != 206) throw SegmentUnsupportedException()
+            val contentRange = response.header("Content-Range")
+                ?: throw SegmentUnsupportedException()
+            if (!contentRange.startsWith("bytes $start-$end/")) {
+                throw SegmentUnsupportedException()
+            }
+            val rangeTotal = contentRange.substringAfter('/', "").toLongOrNull()
+            if (rangeTotal != null && rangeTotal != total) {
+                throw SegmentUnsupportedException()
+            }
+            val body = response.body ?: throw IOException("Empty response")
+            val expected = end - start + 1
+            var written = 0L
+            FileOutputStream(part, false).use { out ->
+                body.byteStream().use { input ->
+                    val buffer = ByteArray(BUFFER_SIZE)
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val read = input.read(buffer)
+                        if (read == -1) break
+                        out.write(buffer, 0, read)
+                        written += read
+                        done.addAndGet(read.toLong())
+                    }
+                }
+            }
+            if (written != expected) throw IOException("Incomplete segment")
         }
     }
 
@@ -427,9 +607,30 @@ class DownloadEngine(
     /** A failure that retrying won't fix, e.g. an HTTP error or a stale partial file. */
     private class PermanentDownloadException(message: String) : IOException(message)
 
+    private class SegmentUnsupportedException : IOException("Server does not support ranges")
+
+    private sealed class SegmentResult {
+        object NotAttempted : SegmentResult()
+        object Completed : SegmentResult()
+        data class Fallback(val file: File) : SegmentResult()
+    }
+
     private companion object {
         const val MAX_PARALLEL = 3
         const val BUFFER_SIZE = 64 * 1024
         const val PROGRESS_INTERVAL_MS = 500L
+        const val SEGMENT_CONNECTIONS = 4
+        const val MIN_SEGMENT_SIZE = 1_048_576L
+    }
+}
+
+/** Splits [total] bytes into contiguous, non-overlapping ranges that cover the whole file. */
+internal fun segmentRanges(total: Long, connections: Int): List<LongRange> {
+    require(total > 0) { "total must be positive" }
+    require(connections > 0) { "connections must be positive" }
+    return (0 until connections).map { index ->
+        val start = total * index / connections
+        val end = total * (index + 1) / connections - 1
+        start..end
     }
 }
