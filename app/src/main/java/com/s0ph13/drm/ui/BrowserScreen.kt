@@ -19,6 +19,7 @@ import android.view.ViewGroup
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -26,6 +27,7 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -59,6 +61,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -71,6 +74,7 @@ import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -83,6 +87,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -111,9 +116,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.s0ph13.drm.data.Bookmark
+import com.s0ph13.drm.data.BrowserSidebarAction
 import com.s0ph13.drm.data.HistoryEntry
 import org.json.JSONArray
 import org.json.JSONTokener
+import java.io.ByteArrayInputStream
 
 const val BROWSER_HOME_URL = "https://duckduckgo.com/"
 
@@ -122,6 +129,75 @@ private const val DESKTOP_USER_AGENT =
         "Chrome/124.0.0.0 Safari/537.36"
 
 private const val MAX_MEDIA_ITEMS = 50
+private const val MAX_GRABBER_ITEMS = 1000
+
+private val AD_BLOCK_HOSTS = setOf(
+    "doubleclick.net",
+    "googlesyndication.com",
+    "googleadservices.com",
+    "adservice.google.com",
+    "amazon-adsystem.com",
+    "scorecardresearch.com",
+    "quantserve.com",
+    "outbrain.com",
+    "taboola.com",
+    "criteo.com",
+    "criteo.net",
+    "adnxs.com",
+    "rubiconproject.com",
+    "pubmatic.com",
+    "openx.net",
+    "casalemedia.com",
+    "moatads.com",
+    "adsrvr.org",
+    "bidswitch.net",
+    "33across.com",
+    "sharethrough.com",
+    "teads.tv",
+    "spotxchange.com",
+    "yieldmo.com",
+    "gumgum.com",
+    "zedo.com",
+    "revcontent.com",
+    "mgid.com",
+    "google-analytics.com",
+    "googletagmanager.com",
+    "hotjar.com",
+    "mixpanel.com",
+    "segment.io",
+    "amplitude.com",
+    "appsflyer.com",
+    "adjust.com"
+)
+
+private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "svg", "avif")
+private val VIDEO_EXTENSIONS = setOf("mp4", "webm", "mkv", "mov", "flv", "ts", "m3u8")
+private val AUDIO_EXTENSIONS = setOf("mp3", "m4a", "aac", "ogg", "wav", "flac")
+private val FILE_EXTENSIONS = setOf(
+    "pdf", "zip", "rar", "7z", "apk", "doc", "docx", "xls", "xlsx",
+    "ppt", "pptx", "txt", "csv", "epub", "css", "js", "json", "xml"
+)
+
+private const val GRABBER_JS = """
+JSON.stringify((() => {
+  const items = [];
+  const abs = (u) => { try { return new URL(u, document.baseURI).href; } catch (e) { return null; } };
+  const add = (u, kind) => { if (!u) return; const url = abs(u); if (url && /^https?:/i.test(url)) items.push({url, kind}); };
+  document.querySelectorAll('a[href]').forEach(a => add(a.href, 'link'));
+  document.querySelectorAll('img[src]').forEach(img => add(img.currentSrc || img.src, 'image'));
+  document.querySelectorAll('img[srcset], picture source[srcset]').forEach(el => {
+    (el.srcset || '').split(',').forEach(part => add(part.trim().split(/\s+/)[0], 'image'));
+  });
+  document.querySelectorAll('video[src], video source[src]').forEach(v => add(v.currentSrc || v.src, 'video'));
+  document.querySelectorAll('video[poster]').forEach(v => add(v.poster, 'image'));
+  document.querySelectorAll('audio[src], audio source[src]').forEach(a => add(a.currentSrc || a.src, 'audio'));
+  document.querySelectorAll('link[href]').forEach(l => {
+    const rel = (l.rel || '').toLowerCase();
+    if (rel.includes('stylesheet') || rel.includes('icon') || rel.includes('preload')) add(l.href, 'file');
+  });
+  return items;
+})())
+"""
 
 private val MEDIA_MIME_BY_EXTENSION = mapOf(
     "mp4" to "video/mp4",
@@ -145,6 +221,17 @@ private val MEDIA_MIME_MARKERS = listOf(
 
 data class MediaItem(val url: String, val mime: String)
 
+private data class GrabberItem(val url: String, val kind: String)
+
+private enum class GrabberFilter(val label: String, val kind: String?) {
+    ALL("All", null),
+    LINKS("Links", "link"),
+    IMAGES("Images", "image"),
+    VIDEO("Video", "video"),
+    AUDIO("Audio", "audio"),
+    FILES("Files", "file")
+}
+
 private class WebViewHolder {
     var view: WebView? = null
 }
@@ -152,7 +239,7 @@ private class WebViewHolder {
 private data class LinkTarget(val url: String, val isImage: Boolean)
 
 /** One browser tab. The live WebView is recreated from [savedState] when the tab is selected. */
-class BrowserTab(val id: Int, startUrl: String) {
+class BrowserTab(val id: Int, startUrl: String, val incognito: Boolean = false) {
     var title by mutableStateOf(titleFor(startUrl))
     var url by mutableStateOf(startUrl)
     var savedState: Bundle? = null
@@ -165,6 +252,7 @@ class BrowserTab(val id: Int, startUrl: String) {
     var canGoForward by mutableStateOf(false)
     var pendingHttpDownload by mutableStateOf<String?>(null)
     var media by mutableStateOf<List<MediaItem>>(emptyList())
+    var blockedCount by mutableIntStateOf(0)
     var generation by mutableIntStateOf(0)
 
     fun addMedia(item: MediaItem) {
@@ -184,8 +272,8 @@ class BrowserTabs(initialUrl: String) {
     val active: BrowserTab
         get() = tabs.firstOrNull { it.id == activeId } ?: tabs.first()
 
-    fun newTab(url: String = BROWSER_HOME_URL): BrowserTab {
-        val tab = BrowserTab(nextId++, url)
+    fun newTab(url: String = BROWSER_HOME_URL, incognito: Boolean = false): BrowserTab {
+        val tab = BrowserTab(nextId++, url, incognito)
         tabs.add(tab)
         activeId = tab.id
         return tab
@@ -235,6 +323,11 @@ fun BrowserScreen(
 
     val bookmarks by vm.bookmarks.collectAsStateWithLifecycle()
     val history by vm.history.collectAsStateWithLifecycle()
+    val adBlockEnabled by vm.adBlockEnabled.collectAsStateWithLifecycle()
+    val popupBlockingEnabled by vm.popupBlockingEnabled.collectAsStateWithLifecycle()
+    val sidebarActions by vm.sidebarActions.collectAsStateWithLifecycle()
+    val currentAdBlock by rememberUpdatedState(adBlockEnabled)
+    val currentPopupBlocking by rememberUpdatedState(popupBlockingEnabled)
     val active = tabs.active
 
     var input by rememberSaveable { mutableStateOf(active.url) }
@@ -250,9 +343,11 @@ fun BrowserScreen(
     var showFindBar by rememberSaveable { mutableStateOf(false) }
     var sidebarVisible by rememberSaveable { mutableStateOf(true) }
     var desktopMode by rememberSaveable { mutableStateOf(tabs.desktopMode) }
-    var showDownloadLinks by remember { mutableStateOf(false) }
-    var downloadLinks by remember { mutableStateOf<List<String>>(emptyList()) }
-    var downloadSelected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showBrowserSettings by remember { mutableStateOf(false) }
+    var showGrabber by remember { mutableStateOf(false) }
+    var grabberItems by remember { mutableStateOf<List<GrabberItem>>(emptyList()) }
+    var grabberSelected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var grabberFilter by remember { mutableStateOf(GrabberFilter.ALL) }
     var pendingBatchHttp by remember { mutableStateOf<List<String>>(emptyList()) }
     val browserView = remember { WebViewHolder() }
 
@@ -261,7 +356,7 @@ fun BrowserScreen(
         currentOnUrlChange(tabs.active.url)
         showMedia = false
         showFindBar = false
-        showDownloadLinks = false
+        showGrabber = false
         pendingBatchHttp = emptyList()
     }
 
@@ -332,14 +427,14 @@ fun BrowserScreen(
         loadInActiveTab(url)
     }
 
-    fun newTab(raw: String = BROWSER_HOME_URL) {
+    fun newTab(raw: String = BROWSER_HOME_URL, incognito: Boolean = false) {
         val url = normalizeUrl(raw) ?: return
         val uri = Uri.parse(url)
         if (!isLoadableScheme(uri.scheme)) {
             openExternally(context, uri)
             return
         }
-        tabs.newTab(url)
+        tabs.newTab(url, incognito)
         showTabs = false
         showMedia = false
     }
@@ -388,22 +483,21 @@ fun BrowserScreen(
         }
     }
 
-    fun collectLinks() {
+    fun collectPageResources() {
         val view = browserView.view
         if (view == null) {
             Toast.makeText(context, "Page isn't ready", Toast.LENGTH_SHORT).show()
             return
         }
-        view.evaluateJavascript(
-            "JSON.stringify([...document.querySelectorAll('a[href]')].map(a=>a.href))"
-        ) { result ->
-            val links = parseLinkArray(result)
-            if (links.isEmpty()) {
-                Toast.makeText(context, "No links found", Toast.LENGTH_SHORT).show()
+        view.evaluateJavascript(GRABBER_JS) { result ->
+            val items = parseGrabberItems(result)
+            if (items.isEmpty()) {
+                Toast.makeText(context, "No downloadable items found", Toast.LENGTH_SHORT).show()
             } else {
-                downloadLinks = links
-                downloadSelected = links.toSet()
-                showDownloadLinks = true
+                grabberItems = items
+                grabberSelected = items.mapTo(linkedSetOf()) { it.url }
+                grabberFilter = GrabberFilter.ALL
+                showGrabber = true
             }
         }
     }
@@ -494,6 +588,16 @@ fun BrowserScreen(
                                 }
                             )
                             DropdownMenuItem(
+                                text = { Text("New incognito tab") },
+                                leadingIcon = {
+                                    Icon(Icons.Default.Lock, contentDescription = null)
+                                },
+                                onClick = {
+                                    menuOpen = false
+                                    newTab(incognito = true)
+                                }
+                            )
+                            DropdownMenuItem(
                                 text = { Text("Bookmarks") },
                                 onClick = {
                                     menuOpen = false
@@ -526,6 +630,16 @@ fun BrowserScreen(
                                 onClick = {
                                     menuOpen = false
                                     toggleDesktopMode()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Browser settings") },
+                                leadingIcon = {
+                                    Icon(Icons.Default.Settings, contentDescription = null)
+                                },
+                                onClick = {
+                                    menuOpen = false
+                                    showBrowserSettings = true
                                 }
                             )
                             DropdownMenuItem(
@@ -566,6 +680,15 @@ fun BrowserScreen(
         bottomBar = bottomBar
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
+            if (active.incognito) {
+                Surface(color = MaterialTheme.colorScheme.tertiaryContainer) {
+                    Text(
+                        "Incognito tab — history and bookmarks are off",
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
+                }
+            }
             if (showFindBar) {
                 BrowserFindBar(
                     query = findQuery,
@@ -645,7 +768,9 @@ fun BrowserScreen(
                                             if (url != null) {
                                                 tab.title = view.title?.takeIf { it.isNotBlank() } ?: tab.title
                                                 syncAddress(tab, url)
-                                                if (isHttpUrl(url)) vm.recordHistory(url, tab.title)
+                                                if (isHttpUrl(url) && !tab.incognito) {
+                                                    vm.recordHistory(url, tab.title)
+                                                }
                                             }
                                         }
 
@@ -681,6 +806,20 @@ fun BrowserScreen(
                                             request: WebResourceRequest
                                         ): android.webkit.WebResourceResponse? {
                                             val url = request.url.toString()
+                                            if (currentAdBlock &&
+                                                !request.isForMainFrame &&
+                                                isBlockedHost(request.url.host)
+                                            ) {
+                                                view.post { tab.blockedCount++ }
+                                                return WebResourceResponse(
+                                                    "text/plain",
+                                                    "utf-8",
+                                                    204,
+                                                    "No Content",
+                                                    emptyMap(),
+                                                    ByteArrayInputStream(ByteArray(0))
+                                                )
+                                            }
                                             detectMedia(url, request.requestHeaders)?.let { mime ->
                                                 view.post { tab.addMedia(MediaItem(url, mime)) }
                                             }
@@ -726,6 +865,10 @@ fun BrowserScreen(
                                             resultMsg: Message
                                         ): Boolean {
                                             if (isDialog) return false
+                                            if (currentPopupBlocking && !isUserGesture) {
+                                                tab.blockedCount++
+                                                return true // Swallow the request; no transport WebView.
+                                            }
                                             val transport = resultMsg.obj as? WebView.WebViewTransport
                                                 ?: return false
                                             val popup = WebView(view.context)
@@ -823,7 +966,11 @@ fun BrowserScreen(
                                     if (!tab.closed && !tab.crashed) {
                                         updateNavigation(view, tab)
                                         tab.loading = false
-                                        runCatching { tab.savedState = Bundle().also { view.saveState(it) } }
+                                        if (!tab.incognito) {
+                                            runCatching {
+                                                tab.savedState = Bundle().also { view.saveState(it) }
+                                            }
+                                        }
                                     }
                                     if (browserView.view === view) browserView.view = null
                                     (view.parent as? ViewGroup)?.removeView(view)
@@ -835,6 +982,8 @@ fun BrowserScreen(
                     BrowserSidebar(
                         visible = sidebarVisible,
                         onToggle = { sidebarVisible = !sidebarVisible },
+                        visibleActions = sidebarActions,
+                        onCustomize = { showBrowserSettings = true },
                         canGoBack = active.canGoBack,
                         canGoForward = active.canGoForward,
                         loading = active.loading,
@@ -847,7 +996,7 @@ fun BrowserScreen(
                         onFind = ::toggleFindBar,
                         desktopMode = desktopMode,
                         onToggleDesktop = ::toggleDesktopMode,
-                        onDownloadAll = ::collectLinks,
+                        onDownloadAll = ::collectPageResources,
                         onCopyUrl = { copyLink(context, input) },
                         onShare = { shareLink(context, tabs.active.url) },
                         onOpenExternal = { openInAnotherApp(context, tabs.active.url) },
@@ -885,47 +1034,86 @@ fun BrowserScreen(
         )
     }
 
-    if (showDownloadLinks) {
+    if (showGrabber) {
+        val visibleItems = grabberItems.filter {
+            grabberFilter.kind == null || it.kind == grabberFilter.kind
+        }
         AlertDialog(
-            onDismissRequest = { showDownloadLinks = false },
-            title = { Text("Download all links") },
+            onDismissRequest = { showGrabber = false },
+            title = { Text("Website grabber") },
             text = {
-                if (downloadLinks.isEmpty()) {
-                    Text("No links found")
-                } else {
-                    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 400.dp)) {
-                        items(downloadLinks, key = { it }) { link ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .combinedClickable(
-                                        onClick = {
-                                            downloadSelected = if (link in downloadSelected) {
-                                                downloadSelected - link
+                Column {
+                    Text(
+                        "${grabberItems.size} downloadable item(s) found",
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(vertical = 4.dp)
+                    ) {
+                        GrabberFilter.entries.forEach { filter ->
+                            FilterChip(
+                                selected = grabberFilter == filter,
+                                onClick = { grabberFilter = filter },
+                                label = { Text(filter.label) },
+                                modifier = Modifier.padding(end = 4.dp)
+                            )
+                        }
+                    }
+                    Row {
+                        TextButton(
+                            onClick = {
+                                grabberSelected = grabberItems.mapTo(linkedSetOf()) { it.url }
+                            }
+                        ) { Text("Select all") }
+                        TextButton(onClick = { grabberSelected = emptySet() }) {
+                            Text("Clear")
+                        }
+                    }
+                    if (visibleItems.isEmpty()) {
+                        Text("No items in this filter")
+                    } else {
+                        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 340.dp)) {
+                            items(visibleItems, key = { it.url }) { item ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .combinedClickable(
+                                            onClick = {
+                                                grabberSelected = if (item.url in grabberSelected) {
+                                                    grabberSelected - item.url
+                                                } else {
+                                                    grabberSelected + item.url
+                                                }
+                                            }
+                                        )
+                                        .padding(vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Checkbox(
+                                        checked = item.url in grabberSelected,
+                                        onCheckedChange = { checked ->
+                                            grabberSelected = if (checked) {
+                                                grabberSelected + item.url
                                             } else {
-                                                downloadSelected + link
+                                                grabberSelected - item.url
                                             }
                                         }
                                     )
-                                    .padding(vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Checkbox(
-                                    checked = link in downloadSelected,
-                                    onCheckedChange = { checked ->
-                                        downloadSelected = if (checked) {
-                                            downloadSelected + link
-                                        } else {
-                                            downloadSelected - link
-                                        }
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            item.url,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            item.kind.replaceFirstChar { it.uppercase() },
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
                                     }
-                                )
-                                Text(
-                                    link,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
+                                }
                             }
                         }
                     }
@@ -934,17 +1122,19 @@ fun BrowserScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        val selected = downloadLinks.filter { it in downloadSelected }
-                        showDownloadLinks = false
+                        val selected = grabberItems
+                            .filter { it.url in grabberSelected }
+                            .map { it.url }
+                        showGrabber = false
                         enqueueSelected(selected)
                     },
-                    enabled = downloadSelected.isNotEmpty()
+                    enabled = grabberSelected.isNotEmpty()
                 ) {
                     Text("Download selected")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showDownloadLinks = false }) { Text("Cancel") }
+                TextButton(onClick = { showGrabber = false }) { Text("Cancel") }
             }
         )
     }
@@ -955,7 +1145,7 @@ fun BrowserScreen(
             title = { Text("Insecure connection") },
             text = {
                 Text(
-                    "${pendingBatchHttp.size} selected link(s) use unencrypted HTTP. " +
+                    "${pendingBatchHttp.size} selected item(s) use unencrypted HTTP. " +
                         "The download can be intercepted or modified on the network. " +
                         "Continue anyway?"
                 )
@@ -1022,6 +1212,7 @@ fun BrowserScreen(
             onSelect = ::selectTab,
             onClose = ::closeTab,
             onNew = { newTab() },
+            onNewIncognito = { newTab(incognito = true) },
             onDismiss = { showTabs = false }
         )
     }
@@ -1029,15 +1220,23 @@ fun BrowserScreen(
     if (showBookmarks) {
         BookmarksSheet(
             bookmarks = bookmarks,
+            canAddCurrent = !active.incognito,
             onOpen = { bookmark ->
                 showBookmarks = false
                 navigate(bookmark.url)
             },
             onDelete = { bookmark -> vm.removeBookmark(bookmark.id) },
             onAddCurrent = {
-                if (isHttpUrl(active.url)) {
-                    vm.addBookmark(active.url, active.title)
-                    Toast.makeText(context, "Bookmark added", Toast.LENGTH_SHORT).show()
+                when {
+                    active.incognito -> Toast.makeText(
+                        context,
+                        "Bookmarks are off in incognito tabs",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    isHttpUrl(active.url) -> {
+                        vm.addBookmark(active.url, active.title)
+                        Toast.makeText(context, "Bookmark added", Toast.LENGTH_SHORT).show()
+                    }
                 }
             },
             onDismiss = { showBookmarks = false }
@@ -1072,6 +1271,21 @@ fun BrowserScreen(
                 findQuery = ""
                 browserView.view?.clearMatches()
             }
+        )
+    }
+
+    if (showBrowserSettings) {
+        BrowserSettingsDialog(
+            adBlockEnabled = adBlockEnabled,
+            popupBlockingEnabled = popupBlockingEnabled,
+            sidebarActions = sidebarActions,
+            blockedCount = active.blockedCount,
+            onAdBlockChange = vm::setAdBlockEnabled,
+            onPopupBlockingChange = vm::setPopupBlockingEnabled,
+            onSidebarActionChange = { action, enabled ->
+                vm.setSidebarAction(action.id, enabled)
+            },
+            onDismiss = { showBrowserSettings = false }
         )
     }
 }
@@ -1112,9 +1326,98 @@ private fun BrowserFindBar(
 }
 
 @Composable
+private fun BrowserSettingsDialog(
+    adBlockEnabled: Boolean,
+    popupBlockingEnabled: Boolean,
+    sidebarActions: Set<String>,
+    blockedCount: Int,
+    onAdBlockChange: (Boolean) -> Unit,
+    onPopupBlockingChange: (Boolean) -> Unit,
+    onSidebarActionChange: (BrowserSidebarAction, Boolean) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Browser settings") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 480.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                SettingSwitchRow(
+                    title = "Ad blocking",
+                    subtitle = "Block known ad and tracker hosts",
+                    checked = adBlockEnabled,
+                    onCheckedChange = onAdBlockChange
+                )
+                SettingSwitchRow(
+                    title = "Popup blocking",
+                    subtitle = "Block popups that were not opened by a tap",
+                    checked = popupBlockingEnabled,
+                    onCheckedChange = onPopupBlockingChange
+                )
+                if (blockedCount > 0) {
+                    Text(
+                        "Blocked on this tab: $blockedCount",
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.padding(vertical = 4.dp)
+                    )
+                }
+                HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                Text("Quick actions", style = MaterialTheme.typography.titleSmall)
+                BrowserSidebarAction.entries.forEach { action ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .combinedClickable {
+                                onSidebarActionChange(action, action.id !in sidebarActions)
+                            }
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(
+                            checked = action.id in sidebarActions,
+                            onCheckedChange = { checked ->
+                                onSidebarActionChange(action, checked)
+                            }
+                        )
+                        Text(action.label)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Done") }
+        }
+    )
+}
+
+@Composable
+private fun SettingSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title)
+            Text(subtitle, style = MaterialTheme.typography.labelSmall)
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
 private fun BrowserSidebar(
     visible: Boolean,
     onToggle: () -> Unit,
+    visibleActions: Set<String>,
+    onCustomize: () -> Unit,
     canGoBack: Boolean,
     canGoForward: Boolean,
     loading: Boolean,
@@ -1167,63 +1470,91 @@ private fun BrowserSidebar(
                         .verticalScroll(rememberScrollState()),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
+                    if (BrowserSidebarAction.BACK.id in visibleActions) {
+                        SidebarButton(
+                            icon = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back",
+                            enabled = canGoBack,
+                            onClick = onBack
+                        )
+                    }
+                    if (BrowserSidebarAction.FORWARD.id in visibleActions) {
+                        SidebarButton(
+                            icon = Icons.AutoMirrored.Filled.ArrowForward,
+                            contentDescription = "Forward",
+                            enabled = canGoForward,
+                            onClick = onForward
+                        )
+                    }
+                    if (BrowserSidebarAction.RELOAD.id in visibleActions) {
+                        SidebarButton(
+                            icon = if (loading) Icons.Default.Close else Icons.Default.Refresh,
+                            contentDescription = if (loading) "Stop loading" else "Reload",
+                            onClick = onReloadOrStop
+                        )
+                    }
+                    if (BrowserSidebarAction.HOME.id in visibleActions) {
+                        SidebarButton(
+                            icon = Icons.Default.Home,
+                            contentDescription = "Home",
+                            onClick = onHome
+                        )
+                    }
+                    if (BrowserSidebarAction.FIND.id in visibleActions) {
+                        SidebarButton(
+                            icon = Icons.Default.Search,
+                            contentDescription = "Find in page",
+                            onClick = onFind
+                        )
+                    }
+                    if (BrowserSidebarAction.DESKTOP.id in visibleActions) {
+                        SidebarButton(
+                            icon = Icons.Default.Settings,
+                            contentDescription = "Desktop site",
+                            active = desktopMode,
+                            onClick = onToggleDesktop
+                        )
+                    }
+                    if (BrowserSidebarAction.DOWNLOAD_ALL.id in visibleActions) {
+                        SidebarButton(
+                            icon = Icons.Default.Add,
+                            contentDescription = "Website grabber",
+                            onClick = onDownloadAll
+                        )
+                    }
+                    if (BrowserSidebarAction.COPY.id in visibleActions) {
+                        SidebarButton(
+                            icon = Icons.Default.Create,
+                            contentDescription = "Copy URL",
+                            onClick = onCopyUrl
+                        )
+                    }
+                    if (BrowserSidebarAction.SHARE.id in visibleActions) {
+                        SidebarButton(
+                            icon = Icons.Default.Share,
+                            contentDescription = "Share page",
+                            onClick = onShare
+                        )
+                    }
+                    if (BrowserSidebarAction.EXTERNAL.id in visibleActions) {
+                        SidebarButton(
+                            icon = Icons.AutoMirrored.Filled.ExitToApp,
+                            contentDescription = "Open in external browser",
+                            onClick = onOpenExternal
+                        )
+                    }
+                    if (BrowserSidebarAction.DOWNLOADS.id in visibleActions) {
+                        SidebarButton(
+                            icon = Icons.AutoMirrored.Filled.List,
+                            contentDescription = "Downloads",
+                            onClick = onDownloads
+                        )
+                    }
+                    HorizontalDivider()
                     SidebarButton(
-                        icon = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Back",
-                        enabled = canGoBack,
-                        onClick = onBack
-                    )
-                    SidebarButton(
-                        icon = Icons.AutoMirrored.Filled.ArrowForward,
-                        contentDescription = "Forward",
-                        enabled = canGoForward,
-                        onClick = onForward
-                    )
-                    SidebarButton(
-                        icon = if (loading) Icons.Default.Close else Icons.Default.Refresh,
-                        contentDescription = if (loading) "Stop loading" else "Reload",
-                        onClick = onReloadOrStop
-                    )
-                    SidebarButton(
-                        icon = Icons.Default.Home,
-                        contentDescription = "Home",
-                        onClick = onHome
-                    )
-                    SidebarButton(
-                        icon = Icons.Default.Search,
-                        contentDescription = "Find in page",
-                        onClick = onFind
-                    )
-                    SidebarButton(
-                        icon = Icons.Default.Settings,
-                        contentDescription = "Desktop site",
-                        active = desktopMode,
-                        onClick = onToggleDesktop
-                    )
-                    SidebarButton(
-                        icon = Icons.Default.Add,
-                        contentDescription = "Download all links",
-                        onClick = onDownloadAll
-                    )
-                    SidebarButton(
-                        icon = Icons.Default.Create,
-                        contentDescription = "Copy URL",
-                        onClick = onCopyUrl
-                    )
-                    SidebarButton(
-                        icon = Icons.Default.Share,
-                        contentDescription = "Share page",
-                        onClick = onShare
-                    )
-                    SidebarButton(
-                        icon = Icons.AutoMirrored.Filled.ExitToApp,
-                        contentDescription = "Open in external browser",
-                        onClick = onOpenExternal
-                    )
-                    SidebarButton(
-                        icon = Icons.AutoMirrored.Filled.List,
-                        contentDescription = "Downloads",
-                        onClick = onDownloads
+                        icon = Icons.Default.MoreVert,
+                        contentDescription = "Customize quick actions",
+                        onClick = onCustomize
                     )
                 }
             }
@@ -1333,6 +1664,7 @@ private fun TabsSheet(
     onSelect: (BrowserTab) -> Unit,
     onClose: (BrowserTab) -> Unit,
     onNew: () -> Unit,
+    onNewIncognito: () -> Unit,
     onDismiss: () -> Unit
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
@@ -1346,6 +1678,9 @@ private fun TabsSheet(
                     style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.weight(1f)
                 )
+                IconButton(onClick = onNewIncognito) {
+                    Icon(Icons.Default.Lock, contentDescription = "New incognito tab")
+                }
                 IconButton(onClick = onNew) {
                     Icon(Icons.Default.Add, contentDescription = "New tab")
                 }
@@ -1357,7 +1692,21 @@ private fun TabsSheet(
                             Text(tab.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         },
                         supportingContent = {
-                            Text(tab.url, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                if (tab.incognito) "Incognito • ${tab.url}" else tab.url,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        leadingContent = if (tab.incognito) {
+                            {
+                                Icon(
+                                    Icons.Default.Lock,
+                                    contentDescription = "Incognito tab"
+                                )
+                            }
+                        } else {
+                            null
                         },
                         trailingContent = {
                             IconButton(onClick = { onClose(tab) }) {
@@ -1384,6 +1733,7 @@ private fun TabsSheet(
 @Composable
 private fun BookmarksSheet(
     bookmarks: List<Bookmark>,
+    canAddCurrent: Boolean,
     onOpen: (Bookmark) -> Unit,
     onDelete: (Bookmark) -> Unit,
     onAddCurrent: () -> Unit,
@@ -1400,7 +1750,9 @@ private fun BookmarksSheet(
                     style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.weight(1f)
                 )
-                TextButton(onClick = onAddCurrent) { Text("Add current page") }
+                TextButton(onClick = onAddCurrent, enabled = canAddCurrent) {
+                    Text("Add current page")
+                }
             }
             if (bookmarks.isEmpty()) {
                 Text(
@@ -1562,7 +1914,12 @@ private fun isHttpUrl(url: String): Boolean =
 private fun titleFor(url: String): String =
     Uri.parse(url).host?.removePrefix("www.") ?: "New tab"
 
-private fun parseLinkArray(result: String?): List<String> {
+internal fun isBlockedHost(host: String?): Boolean {
+    val normalized = host?.trim()?.trimEnd('.')?.lowercase() ?: return false
+    return AD_BLOCK_HOSTS.any { normalized == it || normalized.endsWith(".$it") }
+}
+
+private fun parseGrabberItems(result: String?): List<GrabberItem> {
     if (result.isNullOrBlank() || result == "null") return emptyList()
     val value = runCatching { JSONTokener(result).nextValue() }.getOrNull()
         ?: return emptyList()
@@ -1571,16 +1928,27 @@ private fun parseLinkArray(result: String?): List<String> {
         is String -> runCatching { JSONArray(value) }.getOrNull() ?: return emptyList()
         else -> return emptyList()
     }
+    val seen = linkedSetOf<String>()
     return buildList {
         for (index in 0 until array.length()) {
-            val link = array.optString(index).trim()
-            if (link.startsWith("http://", ignoreCase = true) ||
-                link.startsWith("https://", ignoreCase = true)
-            ) {
-                add(link)
-            }
+            val obj = array.optJSONObject(index) ?: continue
+            val url = obj.optString("url").trim()
+            if (!isHttpUrl(url) || !seen.add(url)) continue
+            add(GrabberItem(url, classifyGrabberKind(url, obj.optString("kind"))))
         }
-    }.distinct().take(500)
+    }.take(MAX_GRABBER_ITEMS)
+}
+
+private fun classifyGrabberKind(url: String, rawKind: String): String {
+    val path = url.substringBefore('#').substringBefore('?')
+    val extension = path.substringAfterLast('/', "").substringAfterLast('.', "").lowercase()
+    return when {
+        rawKind == "image" || extension in IMAGE_EXTENSIONS -> "image"
+        rawKind == "video" || extension in VIDEO_EXTENSIONS -> "video"
+        rawKind == "audio" || extension in AUDIO_EXTENSIONS -> "audio"
+        rawKind == "file" || extension in FILE_EXTENSIONS -> "file"
+        else -> "link"
+    }
 }
 
 internal fun detectMedia(url: String, headers: Map<String, String>): String? {
