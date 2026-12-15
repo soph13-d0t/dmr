@@ -36,8 +36,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -63,6 +61,8 @@ import java.io.OutputStream
 import java.net.ProtocolException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -720,15 +720,37 @@ class DownloadEngine(
             it.body?.close()
 
             val parent = target.parentFile ?: return SegmentResult.NotAttempted
-            val ranges = segmentRanges(total, settings.segmentConnections.value)
-            val parts = ranges.mapIndexed { index, _ ->
-                File(parent, "${target.name}.part$index")
+            val manifest = File(parent, "${target.name}.parts")
+            val ranges = readSegmentRanges(manifest, total) ?: run {
+                deleteSegmentFiles(target, manifest)
+                segmentRanges(
+                    total,
+                    initialSegmentCount(total, settings.segmentConnections.value)
+                ).mapIndexed { index, range ->
+                    SegmentRange(index, range.first, range.last)
+                }
             }
-            parts.forEach { it.delete() }
+            val plan = SegmentPlan(
+                ranges,
+                ranges.filter { range ->
+                    val part = partFile(target, range.index)
+                    part.exists() && part.length() > 0L
+                }.map { it.index }.toSet()
+            )
+            saveSegmentRanges(manifest, total, plan.snapshot())
 
             val done = AtomicLong(0)
-            dao.updateProgress(id, 0, total)
-            val tracker = SpeedTracker(SystemClock.elapsedRealtime(), 0)
+            plan.snapshot().forEach { range ->
+                val part = partFile(target, range.index)
+                val expected = range.size
+                val length = if (part.exists()) part.length() else 0L
+                when {
+                    length > expected -> part.delete()
+                    length > 0L -> done.addAndGet(length)
+                }
+            }
+            dao.updateProgress(id, done.get(), total)
+            val tracker = SpeedTracker(SystemClock.elapsedRealtime(), done.get())
             val progressJob = scope.launch {
                 while (isActive) {
                     delay(PROGRESS_INTERVAL_MS)
@@ -738,43 +760,125 @@ class DownloadEngine(
                     dao.updateProgress(id, bytes, total)
                 }
             }
+            var cleanupParts = false
             try {
-                try {
-                    coroutineScope {
-                        ranges.mapIndexed { index, range ->
-                            async {
-                                downloadRange(
-                                    url = url,
-                                    start = range.first,
-                                    end = range.last,
-                                    total = total,
-                                    part = parts[index],
-                                    validator = validator,
-                                    done = done
-                                )
-                            }
-                        }.awaitAll()
-                    }
-                } catch (e: SegmentUnsupportedException) {
+                val workers = settings.segmentConnections.value.coerceIn(1, 16)
+                val outcome = runSegmentWorkers(
+                    target = target,
+                    manifest = manifest,
+                    plan = plan,
+                    total = total,
+                    url = url,
+                    validator = validator,
+                    done = done,
+                    initialWorkers = workers
+                )
+                if (outcome != SegmentOutcome.Completed) {
+                    cleanupParts = true
                     return SegmentResult.Fallback(target)
                 }
 
-                FileOutputStream(target, false).use { out ->
-                    parts.forEach { part ->
-                        part.inputStream().use { input ->
-                            input.copyTo(out, BUFFER_SIZE)
+                val rangesToMerge = plan.snapshot().sortedBy { it.start }
+                try {
+                    FileOutputStream(target, false).use { out ->
+                        rangesToMerge.forEach { range ->
+                            val part = partFile(target, range.index)
+                            if (!part.isFile || part.length() != range.size) {
+                                throw IOException("Incomplete segment")
+                            }
+                            part.inputStream().use { input ->
+                                input.copyTo(out, BUFFER_SIZE)
+                            }
                         }
                     }
+                    if (target.length() != total) throw IOException("Incomplete download")
+                } catch (e: Exception) {
+                    target.delete()
+                    throw e
                 }
-                if (target.length() != total) throw IOException("Incomplete download")
+
                 withContext(NonCancellable) { progressJob.cancelAndJoin() }
                 dao.updateProgress(id, total, total)
+                cleanupParts = true
                 finish(id, target, total, displayName)
                 return SegmentResult.Completed
             } finally {
                 progressJob.cancel()
-                parts.forEach { it.delete() }
+                if (cleanupParts) deleteSegmentFiles(target, manifest)
             }
+        }
+    }
+
+    private suspend fun runSegmentWorkers(
+        target: File,
+        manifest: File,
+        plan: SegmentPlan,
+        total: Long,
+        url: okhttp3.HttpUrl,
+        validator: DownloadItem,
+        done: AtomicLong,
+        initialWorkers: Int
+    ): SegmentOutcome {
+        val parallelism = AtomicInteger(initialWorkers.coerceAtLeast(1))
+        val fatal = AtomicBoolean(false)
+        while (true) {
+            val workers = parallelism.get()
+            if (workers <= 0) {
+                fatal.set(true)
+                break
+            }
+            coroutineScope {
+                repeat(workers) {
+                    launch {
+                        while (!fatal.get()) {
+                            if (plan.remainingCount() <= parallelism.get() &&
+                                plan.splitLargestUnstarted(parallelism.get())
+                            ) {
+                                saveSegmentRanges(manifest, total, plan.snapshot())
+                            }
+                            val range = plan.takeLargest() ?: break
+                            try {
+                                downloadRange(
+                                    url = url,
+                                    start = range.start,
+                                    end = range.end,
+                                    total = total,
+                                    part = partFile(target, range.index),
+                                    validator = validator,
+                                    done = done
+                                )
+                            } catch (e: SegmentUnsupportedException) {
+                                plan.requeue(range)
+                                if (!reduceParallelism(parallelism)) {
+                                    fatal.set(true)
+                                    break
+                                }
+                                break
+                            }
+                        }
+                    }
+                }
+            }
+            if (fatal.get()) return SegmentOutcome.Unsupported
+            if (plan.remainingCount() == 0) return SegmentOutcome.Completed
+            if (parallelism.get() <= 1) {
+                fatal.set(true)
+                return SegmentOutcome.Unsupported
+            }
+        }
+        return if (plan.remainingCount() == 0) {
+            SegmentOutcome.Completed
+        } else {
+            SegmentOutcome.Unsupported
+        }
+    }
+
+    private fun reduceParallelism(parallelism: AtomicInteger): Boolean {
+        while (true) {
+            val current = parallelism.get()
+            if (current <= 1) return false
+            val next = (current / 2).coerceAtLeast(1)
+            if (parallelism.compareAndSet(current, next)) return true
         }
     }
 
@@ -787,13 +891,73 @@ class DownloadEngine(
         validator: DownloadItem,
         done: AtomicLong
     ) {
+        val expected = end - start + 1
+        var existing = if (part.exists()) part.length() else 0L
+        if (existing == expected) return
+        if (existing > expected) {
+            part.delete()
+            existing = 0L
+        }
+
+        val resumeStart = if (existing in 1 until expected) start + existing else start
+        var restarted = false
+        if (resumeStart > start) {
+            val result = downloadRangeAttempt(
+                url = url,
+                rangeStart = start,
+                requestStart = resumeStart,
+                end = end,
+                total = total,
+                part = part,
+                validator = validator,
+                done = done,
+                append = true,
+                useIfRange = true
+            )
+            if (result == RangeAttemptResult.Completed) return
+            if (result == RangeAttemptResult.Unsupported) throw SegmentUnsupportedException()
+            restarted = true
+            done.addAndGet(-existing)
+            part.delete()
+        } else if (existing > 0L) {
+            done.addAndGet(-existing)
+            part.delete()
+        }
+
+        val result = downloadRangeAttempt(
+            url = url,
+            rangeStart = start,
+            requestStart = start,
+            end = end,
+            total = total,
+            part = part,
+            validator = validator,
+            done = done,
+            append = false,
+            useIfRange = !restarted
+        )
+        if (result != RangeAttemptResult.Completed) throw SegmentUnsupportedException()
+    }
+
+    private suspend fun downloadRangeAttempt(
+        url: okhttp3.HttpUrl,
+        rangeStart: Long,
+        requestStart: Long,
+        end: Long,
+        total: Long,
+        part: File,
+        validator: DownloadItem,
+        done: AtomicLong,
+        append: Boolean,
+        useIfRange: Boolean
+    ): RangeAttemptResult {
         val request = Request.Builder()
             .url(url)
             .apply { validator.headers().forEach { (name, value) -> header(name, value) } }
-            .header("Range", "bytes=$start-$end")
+            .header("Range", "bytes=$requestStart-$end")
             .header("Accept-Encoding", "identity")
             .apply {
-                ifRangeValidator(validator)?.let { header("If-Range", it) }
+                if (useIfRange) ifRangeValidator(validator)?.let { header("If-Range", it) }
             }
             .tag(
                 CleartextRedirectInterceptor.Origin::class.java,
@@ -801,20 +965,35 @@ class DownloadEngine(
             )
             .build()
         client.newCall(request).execute().use { response ->
-            if (response.code != 206) throw SegmentUnsupportedException()
+            if (response.code == 200 || response.code == 416) {
+                return if (requestStart > rangeStart) {
+                    RangeAttemptResult.Restart
+                } else {
+                    RangeAttemptResult.Unsupported
+                }
+            }
+            if (response.code != 206) return RangeAttemptResult.Unsupported
             val contentRange = response.header("Content-Range")
-                ?: throw SegmentUnsupportedException()
-            if (!contentRange.startsWith("bytes $start-$end/")) {
-                throw SegmentUnsupportedException()
+                ?: return if (requestStart > rangeStart) {
+                    RangeAttemptResult.Restart
+                } else {
+                    RangeAttemptResult.Unsupported
+                }
+            if (!contentRange.startsWith("bytes $requestStart-$end/")) {
+                return if (requestStart > rangeStart) {
+                    RangeAttemptResult.Restart
+                } else {
+                    RangeAttemptResult.Unsupported
+                }
             }
             val rangeTotal = contentRange.substringAfter('/', "").toLongOrNull()
             if (rangeTotal != null && rangeTotal != total) {
-                throw SegmentUnsupportedException()
+                return RangeAttemptResult.Unsupported
             }
             val body = response.body ?: throw IOException("Empty response")
-            val expected = end - start + 1
+            val expected = end - requestStart + 1
             var written = 0L
-            FileOutputStream(part, false).use { out ->
+            FileOutputStream(part, append).use { out ->
                 body.byteStream().use { input ->
                     val buffer = ByteArray(BUFFER_SIZE)
                     while (true) {
@@ -829,6 +1008,71 @@ class DownloadEngine(
                 }
             }
             if (written != expected) throw IOException("Incomplete segment")
+            return RangeAttemptResult.Completed
+        }
+    }
+
+    private fun initialSegmentCount(total: Long, connections: Int): Int {
+        val byMinimum = (total / MIN_SEGMENT_SIZE).toInt().coerceAtLeast(connections)
+        return minOf(connections * 2, byMinimum).coerceAtLeast(1)
+    }
+
+    private fun partFile(target: File, index: Int): File =
+        File(target.parentFile, "${target.name}.part$index")
+
+    private fun readSegmentRanges(manifest: File, total: Long): List<SegmentRange>? {
+        if (!manifest.isFile) return null
+        val lines = runCatching { manifest.readLines() }.getOrNull() ?: return null
+        if (lines.firstOrNull()?.trim() != SEGMENT_MANIFEST_HEADER) return null
+        var manifestTotal = -1L
+        val ranges = mutableListOf<SegmentRange>()
+        lines.drop(1).forEach { line ->
+            val fields = line.trim().split(' ')
+            when (fields.firstOrNull()) {
+                "total" -> manifestTotal = fields.getOrNull(1)?.toLongOrNull() ?: return null
+                "range" -> {
+                    if (fields.size < 4) return null
+                    val index = fields[1].toIntOrNull() ?: return null
+                    val start = fields[2].toLongOrNull() ?: return null
+                    val end = fields[3].toLongOrNull() ?: return null
+                    if (index < 0 || start < 0 || end < start) return null
+                    ranges += SegmentRange(index, start, end)
+                }
+                "" -> Unit
+                else -> return null
+            }
+        }
+        if (manifestTotal != total || ranges.isEmpty()) return null
+        val sorted = ranges.sortedBy { it.start }
+        if (sorted.first().start != 0L || sorted.last().end != total - 1) return null
+        if (sorted.zipWithNext().any { it.first.end + 1 != it.second.start }) return null
+        if (sorted.map { it.index }.toSet().size != sorted.size) return null
+        return sorted
+    }
+
+    private fun saveSegmentRanges(manifest: File, total: Long, ranges: List<SegmentRange>) {
+        val text = buildString {
+            appendLine(SEGMENT_MANIFEST_HEADER)
+            appendLine("total $total")
+            ranges.sortedBy { it.start }.forEach { range ->
+                appendLine("range ${range.index} ${range.start} ${range.end}")
+            }
+        }
+        synchronized(manifest) {
+            val temporary = File(manifest.parentFile, "${manifest.name}.tmp")
+            temporary.writeText(text)
+            if (!temporary.renameTo(manifest)) {
+                manifest.writeText(text)
+                temporary.delete()
+            }
+        }
+    }
+
+    private fun deleteSegmentFiles(target: File, manifest: File) {
+        manifest.delete()
+        File(manifest.parentFile, "${manifest.name}.tmp").delete()
+        target.parentFile?.listFiles()?.forEach { file ->
+            if (file.name.startsWith("${target.name}.part")) file.delete()
         }
     }
 
@@ -1110,3 +1354,67 @@ internal fun segmentRanges(total: Long, connections: Int): List<LongRange> {
         start..end
     }
 }
+
+/** One HTTP byte range and the deterministic index used for its part file. */
+internal data class SegmentRange(val index: Int, val start: Long, val end: Long) {
+    val size: Long get() = end - start + 1
+}
+
+/** Thread-safe work queue for segmented downloads. Ranges can be claimed and split dynamically. */
+internal class SegmentPlan(
+    ranges: List<SegmentRange>,
+    startedIndices: Set<Int> = emptySet()
+) {
+    private val mutex = Mutex()
+    private val all = ranges.associateBy { it.index }.toMutableMap()
+    private val remaining = ranges.toMutableList()
+    private val started = startedIndices.toMutableSet()
+    private var nextIndex = (ranges.maxOfOrNull { it.index } ?: -1) + 1
+
+    suspend fun takeLargest(): SegmentRange? = mutex.withLock {
+        val range = remaining.maxByOrNull { it.size } ?: return@withLock null
+        remaining.remove(range)
+        started.add(range.index)
+        range
+    }
+
+    suspend fun requeue(range: SegmentRange) = mutex.withLock {
+        if (all.containsKey(range.index) && remaining.none { it.index == range.index }) {
+            remaining.add(range)
+        }
+    }
+
+    /** Splits the largest unstarted range when the queue is running low. */
+    suspend fun splitLargestUnstarted(maxRemaining: Int = Int.MAX_VALUE): Boolean = mutex.withLock {
+        if (remaining.size > maxRemaining) return@withLock false
+        val largest = remaining.asSequence()
+            .filterNot { it.index in started }
+            .maxByOrNull { it.size }
+            ?: return@withLock false
+        if (largest.size < MIN_SPLIT_SIZE) return@withLock false
+
+        remaining.remove(largest)
+        all.remove(largest.index)
+        val mid = largest.start + largest.size / 2 - 1
+        val left = SegmentRange(nextIndex++, largest.start, mid)
+        val right = SegmentRange(nextIndex++, mid + 1, largest.end)
+        all[left.index] = left
+        all[right.index] = right
+        remaining.add(left)
+        remaining.add(right)
+        true
+    }
+
+    suspend fun snapshot(): List<SegmentRange> = mutex.withLock {
+        all.values.sortedBy { it.start }
+    }
+
+    suspend fun remainingCount(): Int = mutex.withLock { remaining.size }
+}
+
+private enum class SegmentOutcome { Completed, Unsupported }
+
+private enum class RangeAttemptResult { Completed, Restart, Unsupported }
+
+private const val SEGMENT_MANIFEST_HEADER = "DRM_PARTS 1"
+private const val MIN_SPLIT_SIZE = 1_048_576L

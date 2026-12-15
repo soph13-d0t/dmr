@@ -8,7 +8,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 val PARALLEL_DOWNLOADS_RANGE = 1..32
-val SEGMENT_CONNECTIONS_RANGE = 1..32
+val SEGMENT_CONNECTIONS_RANGE = 1..16
 val LOW_BATTERY_PERCENT_RANGE = 5..50
 val MIN_FREE_STORAGE_MB_RANGE = 50..5000
 
