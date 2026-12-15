@@ -3,25 +3,35 @@ package com.s0ph13.drm.ui
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
@@ -37,7 +47,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -120,12 +133,12 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text("Theme", style = MaterialTheme.typography.titleSmall)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 AppTheme.entries.forEach { option ->
-                    FilterChip(
+                    ThemeRow(
+                        option = option,
                         selected = option == theme,
-                        onClick = { vm.setTheme(option) },
-                        label = { Text(option.label()) }
+                        onClick = { vm.setTheme(option) }
                     )
                 }
             }
@@ -405,7 +418,46 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
 private fun AppTheme.label(): String = when (this) {
     AppTheme.SYSTEM -> "System"
     AppTheme.LIGHT -> "Light"
+    AppTheme.DARK -> "Dark"
     AppTheme.AMOLED -> "AMOLED"
+    AppTheme.OCEAN -> "Ocean"
+    AppTheme.FOREST -> "Forest"
+    AppTheme.SUNSET -> "Sunset"
+}
+
+@Composable
+private fun ThemeRow(option: AppTheme, selected: Boolean, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(12.dp)
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(
+                if (selected) MaterialTheme.colorScheme.surfaceContainerHigh else Color.Transparent
+            )
+            .selectable(selected = selected, onClick = onClick, role = Role.RadioButton)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        ThemeSwatch(option.colorScheme(isSystemInDarkTheme()))
+        Spacer(Modifier.width(12.dp))
+        Text(option.label(), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+        RadioButton(selected = selected, onClick = null)
+    }
+}
+
+@Composable
+private fun ThemeSwatch(colors: ColorScheme) {
+    val shape = RoundedCornerShape(6.dp)
+    Row(
+        Modifier
+            .clip(shape)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
+    ) {
+        Box(Modifier.width(28.dp).height(24.dp).background(colors.background))
+        Box(Modifier.width(14.dp).height(24.dp).background(colors.primary))
+        Box(Modifier.width(8.dp).height(24.dp).background(colors.secondary))
+    }
 }
 
 @Composable

@@ -15,7 +15,7 @@ drm is a small, modern download manager for Android.
 - Built-in multi-tab browser with ad/popup blocking, incognito tabs, bookmarks, history, and media sniffing
 - Website Grabber for bulk-downloading links, images, video, and audio from a page
 - Share links into the app or open `http(s)` links via the system chooser; downloads reuse browser cookies
-- Search and filter downloads; choose the download folder; light/dark/AMOLED themes
+- Search and filter downloads; choose the download folder; pick from hand-authored light, dark, AMOLED, Ocean, Forest, and Sunset themes
 
 ## Stack
 

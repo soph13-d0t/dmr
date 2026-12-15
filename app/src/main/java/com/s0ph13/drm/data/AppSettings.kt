@@ -15,8 +15,12 @@ val MIN_FREE_STORAGE_MB_RANGE = 50..5000
 const val DEFAULT_AD_BLOCK_LIST_URL =
     "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts"
 
-/** UI theme. [AMOLED] uses a pure black background for OLED panels. */
-enum class AppTheme { SYSTEM, LIGHT, AMOLED }
+/**
+ * Catalogue of hand-authored UI themes. Each value maps to a fixed
+ * [androidx.compose.material3.ColorScheme] in the UI layer; [SYSTEM] follows the device
+ * light/dark setting and [AMOLED] uses pure black.
+ */
+enum class AppTheme { SYSTEM, LIGHT, DARK, AMOLED, OCEAN, FOREST, SUNSET }
 
 /** Actions that can be shown in the browser's quick-access rail. */
 enum class BrowserSidebarAction(val id: String, val label: String) {
