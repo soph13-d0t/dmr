@@ -49,20 +49,24 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Create
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DesktopWindows
+import androidx.compose.material.icons.filled.DownloadForOffline
+import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -1692,7 +1696,7 @@ private fun BrowserSidebar(
                     }
                     if (BrowserSidebarAction.DESKTOP.id in visibleActions) {
                         SidebarButton(
-                            icon = Icons.Default.Settings,
+                            icon = Icons.Default.DesktopWindows,
                             contentDescription = "Desktop site",
                             active = desktopMode,
                             onClick = onToggleDesktop
@@ -1700,14 +1704,14 @@ private fun BrowserSidebar(
                     }
                     if (BrowserSidebarAction.DOWNLOAD_ALL.id in visibleActions) {
                         SidebarButton(
-                            icon = Icons.Default.Add,
+                            icon = Icons.Default.DownloadForOffline,
                             contentDescription = "Website grabber",
                             onClick = onDownloadAll
                         )
                     }
                     if (BrowserSidebarAction.COPY.id in visibleActions) {
                         SidebarButton(
-                            icon = Icons.Default.Create,
+                            icon = Icons.Default.ContentCopy,
                             contentDescription = "Copy URL",
                             onClick = onCopyUrl
                         )
@@ -1721,14 +1725,14 @@ private fun BrowserSidebar(
                     }
                     if (BrowserSidebarAction.EXTERNAL.id in visibleActions) {
                         SidebarButton(
-                            icon = Icons.AutoMirrored.Filled.ExitToApp,
+                            icon = Icons.Default.OpenInNew,
                             contentDescription = "Open in external browser",
                             onClick = onOpenExternal
                         )
                     }
                     if (BrowserSidebarAction.DOWNLOADS.id in visibleActions) {
                         SidebarButton(
-                            icon = Icons.AutoMirrored.Filled.List,
+                            icon = Icons.Default.FileDownload,
                             contentDescription = "Downloads",
                             onClick = onDownloads
                         )
