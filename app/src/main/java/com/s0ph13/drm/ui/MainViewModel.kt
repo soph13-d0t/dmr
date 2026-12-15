@@ -21,6 +21,7 @@ import kotlinx.coroutines.launch
 enum class DownloadFilter(val label: String) {
     ALL("All"),
     ACTIVE("Active"),
+    SCHEDULED("Scheduled"),
     PAUSED("Paused"),
     COMPLETED("Completed"),
     FAILED("Failed")
@@ -35,6 +36,7 @@ fun List<DownloadItem>.filterDownloads(query: String, filter: DownloadFilter): L
         val matchesFilter = when (filter) {
             DownloadFilter.ALL -> true
             DownloadFilter.ACTIVE -> item.status == Status.QUEUED || item.status == Status.DOWNLOADING
+            DownloadFilter.SCHEDULED -> item.status == Status.SCHEDULED
             DownloadFilter.PAUSED -> item.status == Status.PAUSED
             DownloadFilter.COMPLETED -> item.status == Status.COMPLETED
             DownloadFilter.FAILED -> item.status == Status.FAILED
@@ -69,6 +71,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Whether downloads interrupted by a previous run resume automatically on app start. */
     val autoResume: StateFlow<Boolean> get() = container.settings.autoResume
     val segmentedDownloads: StateFlow<Boolean> get() = container.settings.segmentedDownloads
+    val maxParallelDownloads: StateFlow<Int> get() = container.settings.maxParallelDownloads
+    val segmentConnections: StateFlow<Int> get() = container.settings.segmentConnections
+    val wifiOnly: StateFlow<Boolean> get() = container.settings.wifiOnly
+    val speedLimitBps: StateFlow<Long> get() = container.settings.speedLimitBps
 
     val adBlockEnabled: StateFlow<Boolean> get() = container.settings.adBlockEnabled
     val popupBlockingEnabled: StateFlow<Boolean> get() = container.settings.popupBlockingEnabled
@@ -85,6 +91,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun setAutoResume(enabled: Boolean) = container.settings.setAutoResume(enabled)
     fun setSegmentedDownloads(enabled: Boolean) =
         container.settings.setSegmentedDownloads(enabled)
+    fun setMaxParallelDownloads(count: Int) = container.settings.setMaxParallelDownloads(count)
+    fun setSegmentConnections(count: Int) = container.settings.setSegmentConnections(count)
+    fun setWifiOnly(enabled: Boolean) = container.settings.setWifiOnly(enabled)
+    fun setSpeedLimitBps(bytesPerSecond: Long) =
+        container.settings.setSpeedLimitBps(bytesPerSecond)
     fun setAdBlockEnabled(enabled: Boolean) = container.settings.setAdBlockEnabled(enabled)
     fun setPopupBlockingEnabled(enabled: Boolean) =
         container.settings.setPopupBlockingEnabled(enabled)
@@ -117,8 +128,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         runCatching { container.contentResolver.releasePersistableUriPermission(Uri.parse(old), flags) }
     }
 
-    fun add(url: String, name: String) {
-        viewModelScope.launch { engine.enqueue(url, name) }
+    fun add(
+        url: String,
+        name: String,
+        headers: Map<String, String> = emptyMap(),
+        scheduledAt: Long? = null
+    ) {
+        viewModelScope.launch { engine.enqueue(url, name, headers, scheduledAt) }
+    }
+
+    fun addBatch(urls: List<String>) {
+        viewModelScope.launch { engine.enqueueBatch(urls) }
     }
 
     fun addBookmark(url: String, title: String) {
@@ -155,5 +175,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun pause(id: Long) = engine.pause(id)
     fun resume(id: Long) = engine.start(id)
+    fun startNow(id: Long) = engine.startNow(id)
+    fun moveQueue(id: Long, direction: Int) {
+        viewModelScope.launch { engine.moveQueue(id, direction) }
+    }
     fun remove(id: Long) = engine.remove(id)
 }

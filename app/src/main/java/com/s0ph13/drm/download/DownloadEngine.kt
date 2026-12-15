@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -16,7 +17,11 @@ import com.s0ph13.drm.data.AppSettings
 import com.s0ph13.drm.data.DownloadDao
 import com.s0ph13.drm.data.DownloadItem
 import com.s0ph13.drm.data.Status
+import com.s0ph13.drm.data.encodeHeaders
 import com.s0ph13.drm.data.hasWriteAccess
+import com.s0ph13.drm.data.headers
+import com.s0ph13.drm.download.hls.HlsDownloader
+import com.s0ph13.drm.download.hls.HlsMuxer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -36,8 +41,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
@@ -64,8 +69,14 @@ class DownloadEngine(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val jobs = ConcurrentHashMap<Long, Job>()
-    private val limiter = Semaphore(MAX_PARALLEL)
+    private val pending = ConcurrentHashMap.newKeySet<Long>()
+    private val deferred = ConcurrentHashMap.newKeySet<Long>()
+    private val starting = ConcurrentHashMap.newKeySet<Long>()
+    private val cancelled = ConcurrentHashMap.newKeySet<Long>()
+    private val pumpMutex = Mutex()
     private val nameLock = Any()
+    private val rateLimiter = RateLimiter()
+    private val scheduler = DownloadScheduler(context)
     private var monitoring = false
 
     private val _speeds = MutableStateFlow<Map<Long, Long>>(emptyMap())
@@ -81,11 +92,34 @@ class DownloadEngine(
         .addNetworkInterceptor(CleartextRedirectInterceptor())
         .build()
 
+    init {
+        scope.launch {
+            settings.maxParallelDownloads.collect { pump() }
+        }
+        scope.launch {
+            settings.wifiOnly.collect { enabled ->
+                if (!enabled) {
+                    flushDeferred()
+                    pump()
+                }
+            }
+        }
+        scope.launch {
+            settings.speedLimitBps.collect { rateLimiter.setRate(it) }
+        }
+    }
+
     fun recoverInterrupted() {
         scope.launch {
+            normalizeQueuePositions()
             val interrupted = dao.interruptedIds()
             dao.pauseInterrupted()
             if (settings.autoResume.value) interrupted.forEach { start(it) }
+            val now = System.currentTimeMillis()
+            dao.scheduled().forEach { item ->
+                val at = item.scheduledAt
+                if (at == null || at <= now) startScheduled(item.id) else scheduler.schedule(item.id, at)
+            }
             startNetworkMonitoring()
         }
     }
@@ -100,11 +134,52 @@ class DownloadEngine(
         monitoring = true
         val manager = context.getSystemService(ConnectivityManager::class.java) ?: return
         manager.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) = retryPending()
+            override fun onAvailable(network: Network) {
+                retryPending()
+                flushDeferred()
+                scope.launch { pump() }
+            }
+
+            override fun onCapabilitiesChanged(
+                network: Network,
+                capabilities: NetworkCapabilities
+            ) {
+                if (isWifiLike(capabilities)) {
+                    retryPending()
+                    flushDeferred()
+                    scope.launch { pump() }
+                }
+            }
         })
     }
 
-    suspend fun enqueue(url: String, requestedName: String?): Long {
+    private fun isWifiAvailable(): Boolean {
+        val manager = context.getSystemService(ConnectivityManager::class.java) ?: return false
+        val capabilities = manager.getNetworkCapabilities(manager.activeNetwork) ?: return false
+        return isWifiLike(capabilities)
+    }
+
+    private fun isWifiLike(capabilities: NetworkCapabilities): Boolean =
+        capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+
+    private fun canStartNow(): Boolean = !settings.wifiOnly.value || isWifiAvailable()
+
+    private fun flushDeferred() {
+        if (deferred.isEmpty() || !canStartNow()) return
+        val ids = deferred.toList()
+        ids.forEach {
+            deferred.remove(it)
+            start(it)
+        }
+    }
+
+    suspend fun enqueue(
+        url: String,
+        requestedName: String?,
+        headers: Map<String, String> = emptyMap(),
+        scheduledAt: Long? = null
+    ): Long {
         val explicitName = requestedName?.takeIf { it.isNotBlank() }
         val name = FileNameSanitizer.sanitize(explicitName ?: guessFileName(url))
         val dir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
@@ -112,62 +187,201 @@ class DownloadEngine(
         val file = synchronized(nameLock) {
             uniqueFile(dir, name).apply { createNewFile() } // reserve the name
         }
+        val scheduled = scheduledAt?.takeIf { it > System.currentTimeMillis() }
         val id = dao.insert(
             DownloadItem(
                 url = url,
                 fileName = file.name,
                 filePath = file.absolutePath,
-                nameLocked = explicitName != null
+                nameLocked = explicitName != null,
+                headersJson = encodeHeaders(headers),
+                scheduledAt = scheduled,
+                status = if (scheduled != null) Status.SCHEDULED else Status.QUEUED,
+                queuePosition = dao.nextQueuePosition()
             )
         )
-        start(id)
+        if (scheduled != null) scheduler.schedule(id, scheduled) else start(id)
         return id
+    }
+
+    suspend fun enqueueBatch(urls: List<String>, headers: Map<String, String> = emptyMap()): Int {
+        var added = 0
+        urls.mapNotNull { it.trim().toHttpUrlOrNull()?.toString() }
+            .distinct()
+            .forEach {
+                enqueue(it, null, headers)
+                added++
+            }
+        return added
     }
 
     /** Starts a new download or resumes a paused/failed one. */
     @Synchronized
     fun start(id: Long) {
         val previous = jobs[id]
-        if (previous?.isActive == true) return
-        jobs[id] = scope.launch {
-            previous?.join() // let a cancelled run finish releasing the file first
-            dao.clearRetryOnReconnect(id)
-            dao.updateStatus(id, Status.QUEUED, null)
-            DownloadService.start(context)
-            limiter.withPermit { download(id) }
+        val wasCancelled = cancelled.contains(id)
+        if ((previous?.isActive == true && !wasCancelled) || pending.contains(id) || starting.contains(id)) {
+            return
+        }
+        cancelled.remove(id)
+        if (!canStartNow()) {
+            deferred.add(id)
+            scope.launch { dao.updateStatus(id, Status.QUEUED, "Waiting for Wi-Fi") }
+            return
+        }
+        deferred.remove(id)
+        pending.add(id)
+        starting.add(id)
+        scope.launch {
+            try {
+                previous?.join()
+                dao.clearRetryOnReconnect(id)
+                if (cancelled.contains(id)) {
+                    pending.remove(id)
+                    return@launch
+                }
+                dao.updateStatus(id, Status.QUEUED, null)
+                if (cancelled.contains(id)) {
+                    pending.remove(id)
+                    dao.updateStatus(id, Status.PAUSED, null)
+                    return@launch
+                }
+            } finally {
+                starting.remove(id)
+            }
+            pump()
         }
     }
 
-    fun pause(id: Long) {
+    /** Called by [ScheduledDownloadWorker] when a scheduled download is due. */
+    fun startScheduled(id: Long) {
         scope.launch {
+            val item = dao.get(id) ?: return@launch
+            if (item.status != Status.SCHEDULED) return@launch
+            dao.clearSchedule(id)
+            start(id)
+        }
+    }
+
+    /** Starts a scheduled download immediately instead of waiting for its alarm. */
+    fun startNow(id: Long) {
+        scope.launch {
+            scheduler.cancel(id)
+            dao.clearSchedule(id)
+            start(id)
+        }
+    }
+
+    @Synchronized
+    fun pause(id: Long) {
+        cancelled.add(id)
+        pending.remove(id)
+        deferred.remove(id)
+        scope.launch {
+            val item = dao.get(id)
+            if (item?.status == Status.SCHEDULED) scheduler.cancel(id)
             val job = jobs[id]
-            dao.pause(id)
-            job?.cancelAndJoin()
+            if (job != null) {
+                dao.pause(id)
+                job.cancelAndJoin()
+            } else {
+                dao.updateStatus(id, Status.PAUSED, null)
+            }
+            pump()
         }
     }
 
     /** Cancels if running, deletes the partial/complete file and the record. */
+    @Synchronized
     fun remove(id: Long) {
+        cancelled.add(id)
+        pending.remove(id)
+        deferred.remove(id)
         scope.launch {
             val item = dao.get(id)
+            scheduler.cancel(id)
             jobs.remove(id)?.cancelAndJoin()
             item?.let {
                 File(it.filePath).delete()
+                File(it.filePath + ".hls").deleteRecursively()
                 it.publicUri?.let { uri -> deletePublished(Uri.parse(uri)) }
             }
             dao.delete(id)
+            pump()
+        }
+    }
+
+    suspend fun moveQueue(id: Long, direction: Int): Boolean {
+        val queued = dao.queued()
+        val index = queued.indexOfFirst { it.id == id }
+        val target = index + direction
+        if (index < 0 || target !in queued.indices) return false
+        val first = queued[index]
+        val second = queued[target]
+        if (first.queuePosition == second.queuePosition) {
+            queued.forEachIndexed { position, item ->
+                dao.updateQueuePosition(item.id, position + 1)
+            }
+            return moveQueue(id, direction)
+        }
+        dao.updateQueuePosition(first.id, second.queuePosition)
+        dao.updateQueuePosition(second.id, first.queuePosition)
+        return true
+    }
+
+    private suspend fun normalizeQueuePositions() {
+        val items = dao.all()
+        val positions = items.map { it.queuePosition }
+        if (positions.all { it > 0 } && positions.toSet().size == positions.size) return
+        items.sortedWith(
+            compareBy({ if (it.queuePosition <= 0) 1 else 0 }, { it.queuePosition }, { it.createdAt })
+        ).forEachIndexed { index, item ->
+            val position = index + 1
+            if (item.queuePosition != position) dao.updateQueuePosition(item.id, position)
+        }
+    }
+
+    private suspend fun pump() {
+        pumpMutex.withLock {
+            if (!canStartNow()) return@withLock
+            while (canStartNow() && jobs.size < settings.maxParallelDownloads.value) {
+                val next = dao.queued().firstOrNull {
+                    pending.contains(it.id) && !starting.contains(it.id)
+                } ?: break
+                pending.remove(next.id)
+                if (cancelled.contains(next.id) || jobs.containsKey(next.id)) continue
+                lateinit var job: Job
+                job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+                    try {
+                        runCatching { DownloadService.start(context) }
+                        download(next.id)
+                    } finally {
+                        jobs.remove(next.id, job)
+                        pump()
+                    }
+                }
+                jobs[next.id] = job
+                if (cancelled.contains(next.id)) {
+                    job.cancel()
+                    jobs.remove(next.id, job)
+                    continue
+                }
+                if (!job.start()) jobs.remove(next.id, job)
+            }
         }
     }
 
     private suspend fun download(id: Long) {
+        currentCoroutineContext().ensureActive()
         val item = dao.get(id) ?: return
         val file = File(item.filePath)
         dao.updateStatus(id, Status.DOWNLOADING, null)
         try {
+            if (maybeHlsDownload(id, item, file)) return
             when (val segmented = maybeSegmentedDownload(id, item, file)) {
                 SegmentResult.Completed -> return
                 is SegmentResult.Fallback -> {
-                    if (!transfer(id, item, segmented.file, resume = false)) {
+                    if (!transfer(id, item, segmented.file, resume = true)) {
                         segmented.file.delete()
                         segmented.file.createNewFile()
                         transfer(
@@ -188,6 +402,9 @@ class DownloadEngine(
                 transfer(id, item.copy(etag = null, lastModified = null), file, resume = false)
             }
         } catch (e: CancellationException) {
+            runCatching {
+                if (dao.get(id) != null) dao.updateStatus(id, Status.PAUSED, null)
+            }
             throw e
         } catch (e: PermanentDownloadException) {
             dao.fail(id, e.message ?: e.javaClass.simpleName, retryOnReconnect = false)
@@ -200,6 +417,69 @@ class DownloadEngine(
             dao.fail(id, e.message ?: e.javaClass.simpleName, retryOnReconnect = false)
         } finally {
             _speeds.update { it - id }
+        }
+    }
+
+    /**
+     * Downloads an HLS playlist into a local file, then remuxes it to MP4 when the device
+     * supports it. Returns false when [item] is not an HLS URL.
+     */
+    private suspend fun maybeHlsDownload(id: Long, item: DownloadItem, file: File): Boolean {
+        val url = item.url.toHttpUrlOrNull() ?: return false
+        if (!url.encodedPath.endsWith(".m3u8", ignoreCase = true)) return false
+        val parent = file.parentFile ?: return false
+        val partDir = File(file.absolutePath + ".hls")
+        partDir.mkdirs()
+
+        val done = AtomicLong(0)
+        val tracker = SpeedTracker(SystemClock.elapsedRealtime(), 0)
+        val progressJob = scope.launch {
+            while (isActive) {
+                delay(PROGRESS_INTERVAL_MS)
+                val bytes = done.get()
+                val bps = tracker.sample(SystemClock.elapsedRealtime(), bytes)
+                _speeds.update { it + (id to bps) }
+                dao.updateProgress(id, bytes, -1)
+            }
+        }
+        try {
+            val result = HlsDownloader(client, rateLimiter, item.headers())
+                .download(url, partDir) { delta -> done.addAndGet(delta) }
+
+            val base = item.fileName.substringBeforeLast('.', item.fileName).ifBlank { "video" }
+            val tsFile = synchronized(nameLock) {
+                uniqueFile(parent, "$base.ts", except = file).apply { createNewFile() }
+            }
+            FileOutputStream(tsFile, false).use { output ->
+                result.parts.forEach { part ->
+                    part.inputStream().use { input -> input.copyTo(output, BUFFER_SIZE) }
+                }
+            }
+            if (tsFile.length() == 0L) {
+                tsFile.delete()
+                throw IOException("HLS output is empty")
+            }
+
+            val mp4File = synchronized(nameLock) {
+                uniqueFile(parent, "$base.mp4", except = file).apply { createNewFile() }
+            }
+            val finalFile = if (HlsMuxer.remux(tsFile, mp4File) && mp4File.length() > 0L) {
+                tsFile.delete()
+                mp4File
+            } else {
+                mp4File.delete()
+                tsFile
+            }
+            if (finalFile != file) file.delete()
+            dao.updateFileName(id, finalFile.name, finalFile.absolutePath)
+            val bytes = finalFile.length()
+            withContext(NonCancellable) { progressJob.cancelAndJoin() }
+            dao.updateProgress(id, bytes, bytes)
+            finish(id, finalFile, bytes, finalFile.name)
+            partDir.deleteRecursively()
+            return true
+        } finally {
+            progressJob.cancelAndJoin()
         }
     }
 
@@ -218,6 +498,7 @@ class DownloadEngine(
         val url = item.url.toHttpUrlOrNull() ?: return SegmentResult.NotAttempted
         val probe = Request.Builder()
             .url(url)
+            .apply { item.headers().forEach { (name, value) -> header(name, value) } }
             .header("Range", "bytes=0-0")
             .header("Accept-Encoding", "identity")
             .tag(
@@ -247,7 +528,7 @@ class DownloadEngine(
             it.body?.close()
 
             val parent = target.parentFile ?: return SegmentResult.NotAttempted
-            val ranges = segmentRanges(total, SEGMENT_CONNECTIONS)
+            val ranges = segmentRanges(total, settings.segmentConnections.value)
             val parts = ranges.mapIndexed { index, _ ->
                 File(parent, "${target.name}.part$index")
             }
@@ -316,6 +597,7 @@ class DownloadEngine(
     ) {
         val request = Request.Builder()
             .url(url)
+            .apply { validator.headers().forEach { (name, value) -> header(name, value) } }
             .header("Range", "bytes=$start-$end")
             .header("Accept-Encoding", "identity")
             .apply {
@@ -347,6 +629,7 @@ class DownloadEngine(
                         currentCoroutineContext().ensureActive()
                         val read = input.read(buffer)
                         if (read == -1) break
+                        rateLimiter.acquire(read)
                         out.write(buffer, 0, read)
                         written += read
                         done.addAndGet(read.toLong())
@@ -364,6 +647,8 @@ class DownloadEngine(
             ?: throw PermanentDownloadException("Invalid URL")
         val request = Request.Builder()
             .url(initialUrl)
+            .apply { item.headers().forEach { (name, value) -> header(name, value) } }
+            .header("Accept-Encoding", "identity")
             .tag(
                 CleartextRedirectInterceptor.Origin::class.java,
                 CleartextRedirectInterceptor.Origin(initialUrl.scheme)
@@ -415,6 +700,7 @@ class DownloadEngine(
                         currentCoroutineContext().ensureActive()
                         val read = input.read(buffer)
                         if (read == -1) break
+                        rateLimiter.acquire(read)
                         out.write(buffer, 0, read)
                         done += read
                         val now = SystemClock.elapsedRealtime()
@@ -616,10 +902,8 @@ class DownloadEngine(
     }
 
     private companion object {
-        const val MAX_PARALLEL = 3
         const val BUFFER_SIZE = 64 * 1024
         const val PROGRESS_INTERVAL_MS = 500L
-        const val SEGMENT_CONNECTIONS = 4
         const val MIN_SEGMENT_SIZE = 1_048_576L
     }
 }

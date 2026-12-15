@@ -311,7 +311,7 @@ fun BrowserScreen(
     vm: MainViewModel,
     tabs: BrowserTabs,
     onUrlChange: (String) -> Unit,
-    onDownload: (String) -> Unit,
+    onDownload: (String, Map<String, String>) -> Unit,
     onBackAtRoot: () -> Unit
 ) {
     val context = LocalContext.current
@@ -367,10 +367,18 @@ fun BrowserScreen(
         if (active.media.isEmpty()) showMedia = false
     }
 
+    fun downloadHeaders(tab: BrowserTab): Map<String, String> = buildMap {
+        val userAgent = browserView.view?.settings?.userAgentString
+            ?: WebSettings.getDefaultUserAgent(context)
+        userAgent.takeIf { it.isNotBlank() }?.let { put("User-Agent", it) }
+        tab.url.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+            ?.let { put("Referer", it) }
+    }
+
     fun requestDownload(tab: BrowserTab, url: String) {
         when (runCatching { Uri.parse(url).scheme?.lowercase() }.getOrNull()) {
             "https" -> {
-                currentOnDownload(url)
+                currentOnDownload(url, downloadHeaders(tab))
                 Toast.makeText(context, "Added to downloads", Toast.LENGTH_SHORT).show()
             }
             "http" -> tab.pendingHttpDownload = url
@@ -507,7 +515,7 @@ fun BrowserScreen(
         links.forEach { url ->
             when (runCatching { Uri.parse(url).scheme?.lowercase() }.getOrNull()) {
                 "https" -> {
-                    currentOnDownload(url)
+                    currentOnDownload(url, downloadHeaders(active))
                     queued++
                 }
                 "http" -> httpLinks += url
@@ -1019,7 +1027,7 @@ fun BrowserScreen(
                 TextButton(
                     onClick = {
                         active.pendingHttpDownload = null
-                        currentOnDownload(url)
+                        currentOnDownload(url, downloadHeaders(active))
                         Toast.makeText(context, "Added to downloads", Toast.LENGTH_SHORT).show()
                     }
                 ) {
@@ -1153,7 +1161,7 @@ fun BrowserScreen(
                     onClick = {
                         val links = pendingBatchHttp
                         pendingBatchHttp = emptyList()
-                        links.forEach { currentOnDownload(it) }
+                        links.forEach { currentOnDownload(it, downloadHeaders(tabs.active)) }
                         Toast.makeText(
                             context,
                             "Added ${links.size} downloads",
