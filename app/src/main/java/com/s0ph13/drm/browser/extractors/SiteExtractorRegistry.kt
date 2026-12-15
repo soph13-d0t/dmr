@@ -6,6 +6,11 @@ import com.s0ph13.drm.ui.MediaItem
 object SiteExtractorRegistry {
     private val extractors: List<SiteExtractor> = listOf(
         YouTubeExtractor,
+        VimeoExtractor,
+        TwitterXExtractor,
+        DailymotionExtractor,
+        TikTokExtractor,
+        InstagramExtractor,
         GenericExtractor
     )
 
@@ -16,7 +21,7 @@ object SiteExtractorRegistry {
                 runCatching { extractor.extract(pageUrl, html, headers) }.getOrDefault(emptyList()).asSequence()
             }
             .filter { ExtractorSupport.isHttpUrl(it.url) }
-            .distinctBy { it.url }
+            .distinctBy { ExtractorSupport.canonicalMediaKey(it.url) }
             .take(MAX_RESULTS)
             .toList()
 

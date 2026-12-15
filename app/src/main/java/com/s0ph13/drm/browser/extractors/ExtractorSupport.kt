@@ -1,6 +1,9 @@
 package com.s0ph13.drm.browser.extractors
 
+import com.s0ph13.drm.ui.MediaItem
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import org.json.JSONArray
+import org.json.JSONObject
 
 internal object ExtractorSupport {
     private val MIME_BY_EXTENSION = mapOf(
@@ -24,6 +27,53 @@ internal object ExtractorSupport {
     fun isHttpUrl(url: String): Boolean =
         url.startsWith("http://", ignoreCase = true) ||
             url.startsWith("https://", ignoreCase = true)
+
+    /**
+     * Builds a stable dedup key for media URLs whose signatures and cache-busters change
+     * between requests. The original URL is still used for downloading.
+     */
+    fun canonicalMediaKey(url: String): String {
+        val parsed = url.toHttpUrlOrNull() ?: return url
+        val path = parsed.encodedPath.trimEnd('/').ifEmpty { "/" }
+        val params = parsed.queryParameterNames
+            .flatMap { name ->
+                parsed.queryParameterValues(name).map { value -> name.lowercase() to value }
+            }
+            .filterNot { (name, _) -> isVolatileQueryParam(name) }
+            .sortedWith(compareBy({ it.first }, { it.second }))
+        return buildString {
+            append("https://")
+            val host = parsed.host.lowercase()
+            append(if (host.contains(':')) "[$host]" else host)
+            val defaultPort = if (parsed.scheme == "http") 80 else 443
+            if (parsed.port != defaultPort) append(':').append(parsed.port)
+            append(path)
+            if (params.isNotEmpty()) {
+                append('?')
+                append(params.joinToString("&") { (name, value) -> "$name=$value" })
+            }
+        }
+    }
+
+    private fun isVolatileQueryParam(name: String): Boolean =
+        name in VOLATILE_QUERY_PARAMS ||
+            name.startsWith("utm_") ||
+            name.startsWith("_")
+
+    private val VOLATILE_QUERY_PARAMS = setOf(
+        "expire",
+        "expires",
+        "sig",
+        "signature",
+        "token",
+        "auth",
+        "key",
+        "sessionid",
+        "range",
+        "rn",
+        "rb",
+        "cb"
+    )
 
     fun resolve(pageUrl: String, raw: String?): String? {
         val value = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null

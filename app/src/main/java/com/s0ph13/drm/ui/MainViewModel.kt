@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
+import androidx.room.withTransaction
 import androidx.lifecycle.viewModelScope
 import com.s0ph13.drm.App
 import com.s0ph13.drm.data.AppTheme
@@ -11,6 +12,7 @@ import com.s0ph13.drm.data.Bookmark
 import com.s0ph13.drm.data.DownloadItem
 import com.s0ph13.drm.browser.AdBlockList
 import com.s0ph13.drm.data.HistoryEntry
+import com.s0ph13.drm.data.SiteCredential
 import com.s0ph13.drm.data.Status
 import com.s0ph13.drm.data.UserAgentMode
 import com.s0ph13.drm.data.UserScript
@@ -22,6 +24,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 
 enum class DownloadFilter(val label: String) {
@@ -85,6 +88,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val pauseOnLowStorage: StateFlow<Boolean> get() = container.settings.pauseOnLowStorage
     val minFreeStorageMb: StateFlow<Int> get() = container.settings.minFreeStorageMb
     val speedLimitBps: StateFlow<Long> get() = container.settings.speedLimitBps
+    val smartDownloadEnabled: StateFlow<Boolean> get() = container.settings.smartDownloadEnabled
 
     val adBlockEnabled: StateFlow<Boolean> get() = container.settings.adBlockEnabled
     val adBlockListUrl: StateFlow<String> get() = container.settings.adBlockListUrl
@@ -96,6 +100,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     val userScripts: StateFlow<List<UserScript>> = container.db.userScriptDao().observeAll()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val siteCredentials: StateFlow<List<SiteCredential>> =
+        container.db.siteCredentialDao().observeAll()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val bookmarks: StateFlow<List<Bookmark>> = container.db.bookmarkDao().observeAll()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -119,6 +127,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun setMinFreeStorageMb(megabytes: Int) = container.settings.setMinFreeStorageMb(megabytes)
     fun setSpeedLimitBps(bytesPerSecond: Long) =
         container.settings.setSpeedLimitBps(bytesPerSecond)
+    fun setSmartDownloadEnabled(enabled: Boolean) =
+        container.settings.setSmartDownloadEnabled(enabled)
     fun setAdBlockEnabled(enabled: Boolean) = container.settings.setAdBlockEnabled(enabled)
     fun setAdBlockListUrl(url: String) = container.settings.setAdBlockListUrl(url)
     fun setPopupBlockingEnabled(enabled: Boolean) =
@@ -159,9 +169,30 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         name: String,
         headers: Map<String, String> = emptyMap(),
         scheduledAt: Long? = null,
-        contentType: String? = null
+        contentType: String? = null,
+        speedLimitBps: Long? = null,
+        segmentConnections: Int? = null,
+        username: String? = null,
+        password: String? = null
     ) {
-        viewModelScope.launch { engine.enqueue(url, name, headers, scheduledAt, contentType) }
+        viewModelScope.launch {
+            val host = url.trim().toHttpUrlOrNull()?.host
+            val user = username?.trim().orEmpty()
+            if (host != null && (user.isNotEmpty() || !password.isNullOrEmpty())) {
+                container.db.siteCredentialDao().upsert(
+                    SiteCredential(host.lowercase(), user, password.orEmpty())
+                )
+            }
+            engine.enqueue(
+                url = url,
+                requestedName = name,
+                headers = headers,
+                scheduledAt = scheduledAt,
+                contentType = contentType,
+                speedLimitBps = speedLimitBps,
+                segmentConnections = segmentConnections
+            )
+        }
     }
 
     suspend fun updateAdBlockList(): Result<Int> = runCatching {
@@ -227,6 +258,26 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun deleteUserScript(id: Long) {
         viewModelScope.launch { container.db.userScriptDao().deleteById(id) }
+    }
+
+    fun saveSiteCredential(originalHost: String?, credential: SiteCredential) {
+        viewModelScope.launch {
+            container.db.withTransaction {
+                val dao = container.db.siteCredentialDao()
+                if (originalHost != null && originalHost != credential.host) dao.delete(originalHost)
+                dao.upsert(credential)
+            }
+        }
+    }
+
+    fun deleteSiteCredential(host: String) {
+        viewModelScope.launch { container.db.siteCredentialDao().delete(host) }
+    }
+
+    fun updateLimits(id: Long, speedLimitBps: Long?, segmentConnections: Int?) {
+        viewModelScope.launch {
+            container.db.dao().updateLimits(id, speedLimitBps, segmentConnections)
+        }
     }
 
     fun pause(id: Long) = engine.pause(id)

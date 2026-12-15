@@ -22,6 +22,8 @@ import androidx.core.content.ContextCompat
 import com.s0ph13.drm.data.AppSettings
 import com.s0ph13.drm.data.DownloadDao
 import com.s0ph13.drm.data.DownloadItem
+import com.s0ph13.drm.data.SEGMENT_CONNECTIONS_RANGE
+import com.s0ph13.drm.data.SiteCredentialDao
 import com.s0ph13.drm.data.Status
 import com.s0ph13.drm.data.encodeHeaders
 import com.s0ph13.drm.data.hasWriteAccess
@@ -73,6 +75,7 @@ import java.util.concurrent.atomic.AtomicLong
 class DownloadEngine(
     private val context: Context,
     private val dao: DownloadDao,
+    private val credentialDao: SiteCredentialDao,
     private val settings: AppSettings
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -84,6 +87,8 @@ class DownloadEngine(
     private val pumpMutex = Mutex()
     private val nameLock = Any()
     private val rateLimiter = RateLimiter()
+    private val itemRateLimiters = ConcurrentHashMap<Long, RateLimiter>()
+    private val downloadAuth = ConcurrentHashMap<Long, Map<String, String>>()
     private val scheduler = DownloadScheduler(context)
     private var monitoring = false
 
@@ -272,7 +277,9 @@ class DownloadEngine(
         requestedName: String?,
         headers: Map<String, String> = emptyMap(),
         scheduledAt: Long? = null,
-        contentType: String? = null
+        contentType: String? = null,
+        speedLimitBps: Long? = null,
+        segmentConnections: Int? = null
     ): Long {
         val explicitName = requestedName?.takeIf { it.isNotBlank() }
         val name = FileNameSanitizer.sanitize(explicitName ?: guessFileName(url))
@@ -292,7 +299,9 @@ class DownloadEngine(
                 contentType = contentType,
                 scheduledAt = scheduled,
                 status = if (scheduled != null) Status.SCHEDULED else Status.QUEUED,
-                queuePosition = dao.nextQueuePosition()
+                queuePosition = dao.nextQueuePosition(),
+                speedLimitBps = speedLimitBps?.coerceAtLeast(0L),
+                segmentConnections = segmentConnections?.coerceIn(SEGMENT_CONNECTIONS_RANGE)
             )
         )
         if (scheduled != null) scheduler.schedule(id, scheduled) else start(id)
@@ -468,10 +477,33 @@ class DownloadEngine(
         }
     }
 
+    private fun authHeaders(
+        id: Long,
+        item: DownloadItem,
+        url: okhttp3.HttpUrl
+    ): Map<String, String> {
+        val headers = item.headers()
+        if (headers.keys.any { it.equals("Authorization", ignoreCase = true) }) return headers
+        val auth = downloadAuth[id]?.get(url.host.lowercase()) ?: return headers
+        return headers + ("Authorization" to auth)
+    }
+
+    private suspend fun acquire(id: Long, bytes: Int) {
+        rateLimiter.acquire(bytes)
+        itemRateLimiters[id]?.acquire(bytes)
+    }
+
     private suspend fun download(id: Long) {
         currentCoroutineContext().ensureActive()
         val item = dao.get(id) ?: return
         val file = File(item.filePath)
+        downloadAuth[id] = runCatching { credentialDao.findAll() }
+            .getOrDefault(emptyList())
+            .associate { it.host.lowercase() to it.basicAuthHeader() }
+        val itemLimiter = item.speedLimitBps?.let { limit ->
+            RateLimiter().apply { setRate(limit) }
+        }
+        if (itemLimiter != null) itemRateLimiters[id] = itemLimiter
         dao.updateStatus(id, Status.DOWNLOADING, null)
         try {
             if (maybeHlsDownload(id, item, file)) return
@@ -514,6 +546,8 @@ class DownloadEngine(
         } catch (e: Exception) {
             dao.fail(id, e.message ?: e.javaClass.simpleName, retryOnReconnect = false)
         } finally {
+            itemRateLimiters.remove(id)
+            downloadAuth.remove(id)
             _speeds.update { it - id }
         }
     }
@@ -541,7 +575,13 @@ class DownloadEngine(
             }
         }
         try {
-            val result = HlsDownloader(client, rateLimiter, item.headers())
+            val result = HlsDownloader(
+                client,
+                rateLimiter,
+                item.headers(),
+                itemRateLimiters[id],
+                downloadAuth[id].orEmpty()
+            )
                 .download(url, partDir) { delta -> done.addAndGet(delta) }
 
             val base = item.fileName.substringBeforeLast('.', item.fileName).ifBlank { "video" }
@@ -609,7 +649,10 @@ class DownloadEngine(
                 client,
                 rateLimiter,
                 item.headers(),
-                settings.segmentConnections.value.coerceIn(1, 8)
+                (item.segmentConnections ?: settings.segmentConnections.value)
+                    .coerceIn(SEGMENT_CONNECTIONS_RANGE),
+                itemRateLimiters[id],
+                downloadAuth[id].orEmpty()
             ).download(url, partDir) { delta -> done.addAndGet(delta) }
             if (result.videoParts.isEmpty()) throw IOException("DASH output is empty")
 
@@ -688,9 +731,10 @@ class DownloadEngine(
             return SegmentResult.NotAttempted
         }
         val url = item.url.toHttpUrlOrNull() ?: return SegmentResult.NotAttempted
+        val headers = authHeaders(id, item, url)
         val probe = Request.Builder()
             .url(url)
-            .apply { item.headers().forEach { (name, value) -> header(name, value) } }
+            .apply { headers.forEach { (name, value) -> header(name, value) } }
             .header("Range", "bytes=0-0")
             .header("Accept-Encoding", "identity")
             .tag(
@@ -720,15 +764,11 @@ class DownloadEngine(
             it.body?.close()
 
             val parent = target.parentFile ?: return SegmentResult.NotAttempted
-            val manifest = File(parent, "${target.name}.parts")
-            val ranges = readSegmentRanges(manifest, total) ?: run {
-                deleteSegmentFiles(target, manifest)
-                segmentRanges(
-                    total,
-                    initialSegmentCount(total, settings.segmentConnections.value)
-                ).mapIndexed { index, range ->
-                    SegmentRange(index, range.first, range.last)
-                }
+            val connections = (item.segmentConnections ?: settings.segmentConnections.value)
+                .coerceIn(SEGMENT_CONNECTIONS_RANGE)
+            val ranges = segmentRanges(total, connections)
+            val parts = ranges.mapIndexed { index, _ ->
+                File(parent, "${target.name}.part$index")
             }
             val plan = SegmentPlan(
                 ranges,
@@ -762,19 +802,25 @@ class DownloadEngine(
             }
             var cleanupParts = false
             try {
-                val workers = settings.segmentConnections.value.coerceIn(1, 16)
-                val outcome = runSegmentWorkers(
-                    target = target,
-                    manifest = manifest,
-                    plan = plan,
-                    total = total,
-                    url = url,
-                    validator = validator,
-                    done = done,
-                    initialWorkers = workers
-                )
-                if (outcome != SegmentOutcome.Completed) {
-                    cleanupParts = true
+                try {
+                    coroutineScope {
+                        ranges.mapIndexed { index, range ->
+                            async {
+                                downloadRange(
+                                    id = id,
+                                    url = url,
+                                    start = range.first,
+                                    end = range.last,
+                                    total = total,
+                                    part = parts[index],
+                                    validator = validator,
+                                    headers = headers,
+                                    done = done
+                                )
+                            }
+                        }.awaitAll()
+                    }
+                } catch (e: SegmentUnsupportedException) {
                     return SegmentResult.Fallback(target)
                 }
 
@@ -883,12 +929,14 @@ class DownloadEngine(
     }
 
     private suspend fun downloadRange(
+        id: Long,
         url: okhttp3.HttpUrl,
         start: Long,
         end: Long,
         total: Long,
         part: File,
         validator: DownloadItem,
+        headers: Map<String, String>,
         done: AtomicLong
     ) {
         val expected = end - start + 1
@@ -953,8 +1001,8 @@ class DownloadEngine(
     ): RangeAttemptResult {
         val request = Request.Builder()
             .url(url)
-            .apply { validator.headers().forEach { (name, value) -> header(name, value) } }
-            .header("Range", "bytes=$requestStart-$end")
+            .apply { headers.forEach { (name, value) -> header(name, value) } }
+            .header("Range", "bytes=$start-$end")
             .header("Accept-Encoding", "identity")
             .apply {
                 if (useIfRange) ifRangeValidator(validator)?.let { header("If-Range", it) }
@@ -1000,7 +1048,7 @@ class DownloadEngine(
                         currentCoroutineContext().ensureActive()
                         val read = input.read(buffer)
                         if (read == -1) break
-                        rateLimiter.acquire(read)
+                        acquire(id, read)
                         out.write(buffer, 0, read)
                         written += read
                         done.addAndGet(read.toLong())
@@ -1083,7 +1131,7 @@ class DownloadEngine(
             ?: throw PermanentDownloadException("Invalid URL")
         val request = Request.Builder()
             .url(initialUrl)
-            .apply { item.headers().forEach { (name, value) -> header(name, value) } }
+            .apply { authHeaders(id, item, initialUrl).forEach { (name, value) -> header(name, value) } }
             .header("Accept-Encoding", "identity")
             .tag(
                 CleartextRedirectInterceptor.Origin::class.java,
@@ -1136,7 +1184,7 @@ class DownloadEngine(
                         currentCoroutineContext().ensureActive()
                         val read = input.read(buffer)
                         if (read == -1) break
-                        rateLimiter.acquire(read)
+                        acquire(id, read)
                         out.write(buffer, 0, read)
                         done += read
                         val now = SystemClock.elapsedRealtime()
