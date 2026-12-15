@@ -29,10 +29,13 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
@@ -86,6 +89,7 @@ fun DownloadsScreen(
     val speeds by vm.speeds.collectAsStateWithLifecycle()
     var showAdd by remember { mutableStateOf(false) }
     var showImport by remember { mutableStateOf(false) }
+    var showOverflow by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("text/plain")
@@ -138,13 +142,33 @@ fun DownloadsScreen(
             TopAppBar(
                 title = { Text("Downloads") },
                 actions = {
-                    TextButton(
-                        onClick = { exportLauncher.launch("downloads.txt") },
-                        enabled = items.isNotEmpty()
-                    ) { Text("Export") }
-                    TextButton(onClick = { showImport = true }) { Text("Import") }
+                    Box {
+                        IconButton(onClick = { showOverflow = true }) {
+                            Icon(Icons.Default.MoreVert, contentDescription = "More options")
+                        }
+                        DropdownMenu(
+                            expanded = showOverflow,
+                            onDismissRequest = { showOverflow = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Export") },
+                                enabled = items.isNotEmpty(),
+                                onClick = {
+                                    showOverflow = false
+                                    exportLauncher.launch("downloads.txt")
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Import") },
+                                onClick = {
+                                    showOverflow = false
+                                    showImport = true
+                                }
+                            )
+                        }
+                    }
                     IconButton(onClick = onOpenBrowser) {
-                        Icon(Icons.Default.Search, contentDescription = "Browser")
+                        Icon(Icons.Default.Public, contentDescription = "Browser")
                     }
                     IconButton(onClick = onOpenSettings) {
                         Icon(Icons.Default.Settings, contentDescription = "Settings")
