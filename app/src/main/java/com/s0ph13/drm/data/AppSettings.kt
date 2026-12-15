@@ -100,6 +100,8 @@ class AppSettings(context: Context) {
     )
     private val _adBlockLastUpdate = MutableStateFlow(prefs.getLong(KEY_AD_BLOCK_LAST_UPDATE, 0L))
     private val _popupBlockingEnabled = MutableStateFlow(prefs.getBoolean(KEY_POPUP_BLOCKING, true))
+    private val _pasteGoBackground =
+        MutableStateFlow(prefs.getBoolean(KEY_PASTE_GO_BACKGROUND, false))
     private val _sidebarActions = MutableStateFlow(readSidebarActions())
     private val _uaMode = MutableStateFlow(readUaMode())
     private val _customUserAgent = MutableStateFlow(prefs.getString(KEY_CUSTOM_UA, "").orEmpty())
@@ -147,6 +149,9 @@ class AppSettings(context: Context) {
 
     /** Block popup windows that were not opened by a user gesture. */
     val popupBlockingEnabled: StateFlow<Boolean> = _popupBlockingEnabled.asStateFlow()
+
+    /** Open paste-and-go links in a new tab without switching to it. */
+    val pasteGoBackground: StateFlow<Boolean> = _pasteGoBackground.asStateFlow()
 
     /** IDs of the actions shown in the browser quick-access rail. */
     val sidebarActions: StateFlow<Set<String>> = _sidebarActions.asStateFlow()
@@ -250,6 +255,11 @@ class AppSettings(context: Context) {
         _popupBlockingEnabled.value = enabled
     }
 
+    fun setPasteGoBackground(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_PASTE_GO_BACKGROUND, enabled).apply()
+        _pasteGoBackground.value = enabled
+    }
+
     fun setSidebarAction(id: String, enabled: Boolean) {
         setSidebarActions(
             _sidebarActions.value.toMutableSet().apply {
@@ -307,6 +317,7 @@ class AppSettings(context: Context) {
         const val KEY_AD_BLOCK_LIST_URL = "browser_ad_block_list_url"
         const val KEY_AD_BLOCK_LAST_UPDATE = "browser_ad_block_last_update"
         const val KEY_POPUP_BLOCKING = "browser_popup_blocking"
+        const val KEY_PASTE_GO_BACKGROUND = "paste_go_background"
         const val KEY_SIDEBAR_ACTIONS = "browser_sidebar_actions"
         const val KEY_UA_MODE = "browser_user_agent_mode"
         const val KEY_CUSTOM_UA = "browser_custom_user_agent"
