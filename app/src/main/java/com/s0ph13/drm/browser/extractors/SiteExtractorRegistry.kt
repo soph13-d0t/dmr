@@ -16,7 +16,7 @@ object SiteExtractorRegistry {
                 runCatching { extractor.extract(pageUrl, html, headers) }.getOrDefault(emptyList()).asSequence()
             }
             .filter { ExtractorSupport.isHttpUrl(it.url) }
-            .distinctBy { it.url }
+            .distinctBy { ExtractorSupport.canonicalMediaKey(it.url) }
             .take(MAX_RESULTS)
             .toList()
 
