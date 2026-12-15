@@ -88,6 +88,8 @@ class AppSettings(context: Context) {
     )
     private val _speedLimitBps =
         MutableStateFlow(prefs.getLong(KEY_SPEED_LIMIT, 0L).coerceAtLeast(0L))
+    private val _smartDownloadEnabled =
+        MutableStateFlow(prefs.getBoolean(KEY_SMART_DOWNLOAD, false))
     private val _adBlockEnabled = MutableStateFlow(prefs.getBoolean(KEY_AD_BLOCK, true))
     private val _adBlockListUrl = MutableStateFlow(
         prefs.getString(KEY_AD_BLOCK_LIST_URL, DEFAULT_AD_BLOCK_LIST_URL) ?: DEFAULT_AD_BLOCK_LIST_URL
@@ -126,6 +128,9 @@ class AppSettings(context: Context) {
 
     /** Global download cap in bytes/second; 0 means unlimited. */
     val speedLimitBps: StateFlow<Long> = _speedLimitBps.asStateFlow()
+
+    /** Offer to download a copied link when the app comes to the foreground. */
+    val smartDownloadEnabled: StateFlow<Boolean> = _smartDownloadEnabled.asStateFlow()
 
     /** Block requests to known ad and tracker hosts in the browser. */
     val adBlockEnabled: StateFlow<Boolean> = _adBlockEnabled.asStateFlow()
@@ -215,6 +220,11 @@ class AppSettings(context: Context) {
         _speedLimitBps.value = value
     }
 
+    fun setSmartDownloadEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_SMART_DOWNLOAD, enabled).apply()
+        _smartDownloadEnabled.value = enabled
+    }
+
     fun setAdBlockEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_AD_BLOCK, enabled).apply()
         _adBlockEnabled.value = enabled
@@ -288,6 +298,7 @@ class AppSettings(context: Context) {
         const val KEY_PAUSE_LOW_STORAGE = "pause_on_low_storage"
         const val KEY_MIN_FREE_STORAGE_MB = "min_free_storage_mb"
         const val KEY_SPEED_LIMIT = "speed_limit_bps"
+        const val KEY_SMART_DOWNLOAD = "smart_download"
         const val KEY_AD_BLOCK = "browser_ad_block"
         const val KEY_AD_BLOCK_LIST_URL = "browser_ad_block_list_url"
         const val KEY_AD_BLOCK_LAST_UPDATE = "browser_ad_block_last_update"

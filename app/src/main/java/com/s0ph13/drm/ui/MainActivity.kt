@@ -1,6 +1,7 @@
 package com.s0ph13.drm.ui
 
 import android.Manifest
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -20,6 +21,7 @@ import androidx.compose.runtime.setValue
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.s0ph13.drm.data.AppTheme
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 class MainActivity : ComponentActivity() {
 
@@ -73,6 +75,22 @@ class MainActivity : ComponentActivity() {
         window.setBackgroundDrawable(ColorDrawable(if (dark) Color.BLACK else Color.WHITE))
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (!vm.smartDownloadEnabled.value || sharedUrl != null) return
+        val text = getSystemService(ClipboardManager::class.java)
+            ?.primaryClip
+            ?.takeIf { it.itemCount > 0 }
+            ?.getItemAt(0)
+            ?.coerceToText(this)
+            ?.toString()
+            ?.trim()
+        val url = text?.let(::firstUrl)?.takeIf { it.toHttpUrlOrNull() != null } ?: return
+        if (url == lastClipboardUrl) return
+        lastClipboardUrl = url
+        sharedUrl = url
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleIntent(intent)
@@ -95,5 +113,6 @@ class MainActivity : ComponentActivity() {
 
     private companion object {
         val URL_PATTERN = Regex("https?://\\S+", RegexOption.IGNORE_CASE)
+        var lastClipboardUrl: String? = null
     }
 }

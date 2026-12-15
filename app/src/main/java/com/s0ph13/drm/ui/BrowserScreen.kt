@@ -134,6 +134,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.s0ph13.drm.browser.AdBlockList
 import com.s0ph13.drm.browser.UserScriptMatcher
+import com.s0ph13.drm.browser.extractors.ExtractorSupport
 import com.s0ph13.drm.browser.extractors.SiteExtractorRegistry
 import com.s0ph13.drm.data.Bookmark
 import com.s0ph13.drm.data.BrowserSidebarAction
@@ -262,7 +263,9 @@ class BrowserTab(val id: Int, startUrl: String, val incognito: Boolean = false) 
     var generation by mutableIntStateOf(0)
 
     fun addMedia(item: MediaItem) {
-        if (media.size >= MAX_MEDIA_ITEMS || media.any { it.url == item.url }) return
+        if (media.size >= MAX_MEDIA_ITEMS) return
+        val key = ExtractorSupport.canonicalMediaKey(item.url)
+        if (media.any { ExtractorSupport.canonicalMediaKey(it.url) == key }) return
         media = media + item
     }
 }

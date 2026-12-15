@@ -13,6 +13,7 @@ import com.s0ph13.drm.data.MIGRATION_4_5
 import com.s0ph13.drm.data.MIGRATION_5_6
 import com.s0ph13.drm.data.MIGRATION_6_7
 import com.s0ph13.drm.data.MIGRATION_7_8
+import com.s0ph13.drm.data.MIGRATION_8_9
 import com.s0ph13.drm.download.DownloadEngine
 import com.s0ph13.drm.download.DownloadService
 
@@ -27,10 +28,19 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         db = Room.databaseBuilder(this, AppDatabase::class.java, "downloads.db")
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
+            .addMigrations(
+                MIGRATION_1_2,
+                MIGRATION_2_3,
+                MIGRATION_3_4,
+                MIGRATION_4_5,
+                MIGRATION_5_6,
+                MIGRATION_6_7,
+                MIGRATION_7_8,
+                MIGRATION_8_9
+            )
             .build()
         settings = AppSettings(this)
-        engine = DownloadEngine(this, db.dao(), settings)
+        engine = DownloadEngine(this, db.dao(), db.siteCredentialDao(), settings)
 
         val channel = NotificationChannel(
             DownloadService.CHANNEL_ID,
