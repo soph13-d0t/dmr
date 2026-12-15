@@ -2,9 +2,15 @@
 
 A small, modern download manager for Android.
 
+## Screenshots
+
+| Browser | Downloads |
+|:---:|:---:|
+| <img src="docs/screenshots/browser.png" width="320" alt="Browser with quick-access sidebar"> | <img src="docs/screenshots/downloads.png" width="320" alt="Downloads screen"> |
+
 ## Features
 - Resumable downloads (HTTP `Range`) validated with `If-Range` / `ETag` / `Last-Modified`; state lives in Room, so downloads survive app restarts
-- Up to 3 parallel downloads, the rest queue
+- Up to 3 parallel downloads, the rest queue; large files can use optional 4-connection range downloads when the server supports it
 - Pause / resume / retry / cancel / delete
 - Resumes downloads that were interrupted when the app last closed (on by default; toggle in Settings)
 - Automatically retries downloads interrupted by a network drop when connectivity returns
@@ -13,10 +19,14 @@ A small, modern download manager for Android.
 - Share a link from any app into the manager
 - Search downloads by file name or URL and filter by active, paused, completed, or failed status
 - Built-in browser: browse the web inside the app and tap a link to download it; the address bar accepts a URL or a search term
+- Quick-access sidebar with configurable actions for navigation, find-in-page, desktop mode, Website Grabber, sharing, and downloads
+- Website Grabber collects links, images, video, audio, and static files from the current page, with type filters and select-all
+- Ad blocking and popup blocking are on by default and can be disabled in Browser settings
 - Multiple browser tabs with a tab switcher; each tab keeps its own history and scroll position when you switch tabs or go to Downloads
+- Incognito tabs skip history and bookmark writes; cookies and cache are shared with normal tabs
 - Media sniffing: the browser detects video/audio/HLS resources on a page and offers them in a download sheet from a floating badge
 - Long-press a link or image for Download link / Download image, Open in new tab, Copy link, or Share link
-- Browser menu: Bookmarks, History, Find in page, Desktop site, Home, Open in external browser, Share link, and Copy link
+- Browser menu: New incognito tab, Bookmarks, History, Find in page, Desktop site, Browser settings, Home, Open in external browser, Share link, and Copy link
 - Bookmarks and history are stored in Room and can be opened, deleted, or cleared from their browser sheets
 - Desktop-site mode switches the WebView user agent and reloads the page
 - Links that open a new window (`target="_blank"`, `window.open`) stay in the browser, so their downloads still reach the queue
@@ -76,7 +86,7 @@ app/src/main/java/com/s0ph13/drm/
   data/HistoryEntry.kt          Browser history entity
   data/BookmarkDao.kt           Bookmark queries
   data/HistoryDao.kt            History queries
-  download/DownloadEngine.kt    Download logic (resume, validators, queue, pause, publishing)
+  download/DownloadEngine.kt    Download logic (resume, validators, segmented ranges, queue, pause, publishing)
   download/DownloadService.kt   Foreground service + aggregate notification
   download/WebViewCookieJar.kt  Shares the in-app browser's cookies with downloads
   download/ContentDisposition.kt HTTP file-name parsing (RFC 6266 / RFC 5987)
@@ -84,15 +94,17 @@ app/src/main/java/com/s0ph13/drm/
   download/SpeedTracker.kt      Smoothed speed, ETA and duration formatting
   ui/                           Compose screen, ViewModel, MainActivity
   ui/DrmApp.kt                  Root: bottom navigation between downloads and the browser
-  ui/BrowserScreen.kt           Multi-tab WebView browser, media sniffing, bookmarks/history, find-in-page, desktop mode
+  ui/BrowserScreen.kt           Multi-tab WebView browser, sidebar, media sniffing, grabber, privacy, bookmarks/history, find-in-page, desktop mode
   ui/BrowserUrls.kt             Address-bar URL/search normalization
   ui/Theme.kt                   Light, dark and AMOLED color schemes
 app/src/test/java/com/s0ph13/drm/
   download/ContentDispositionTest.kt  Unit tests for header parsing
   download/ContentTypeTest.kt         Unit tests for content-type parsing
+  download/DownloadSegmentsTest.kt    Unit tests for range splitting
   ui/BrowserUrlsTest.kt               Unit tests for address-bar parsing
   ui/BrowserMediaTest.kt              Unit tests for media detection
+  ui/BrowserAdBlockTest.kt            Unit tests for ad-block host matching
 ```
 
 ## roadmap
-- Ideas: Wi-Fi-only option, segmented (multi-connection) downloads.
+- Ideas: Wi-Fi-only option.
