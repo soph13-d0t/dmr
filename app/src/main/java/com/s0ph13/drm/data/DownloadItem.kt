@@ -36,5 +36,9 @@ data class DownloadItem(
     /** Ordering key for queued downloads. Lower values start first. */
     @ColumnInfo(defaultValue = "0")
     val queuePosition: Int = 0,
+    /** Per-download cap in bytes/second; null uses the global setting. */
+    val speedLimitBps: Long? = null,
+    /** Per-download range connection count; null uses the global setting. */
+    val segmentConnections: Int? = null,
     val createdAt: Long = System.currentTimeMillis()
 )

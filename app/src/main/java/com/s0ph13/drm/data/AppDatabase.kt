@@ -6,8 +6,14 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
-    entities = [DownloadItem::class, Bookmark::class, HistoryEntry::class, UserScript::class],
-    version = 8,
+    entities = [
+        DownloadItem::class,
+        Bookmark::class,
+        HistoryEntry::class,
+        UserScript::class,
+        SiteCredential::class
+    ],
+    version = 9,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -15,6 +21,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun bookmarkDao(): BookmarkDao
     abstract fun historyDao(): HistoryDao
     abstract fun userScriptDao(): UserScriptDao
+    abstract fun siteCredentialDao(): SiteCredentialDao
 }
 
 val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -80,5 +87,21 @@ val MIGRATION_7_8 = object : Migration(7, 8) {
                 "`code` TEXT NOT NULL, " +
                 "`enabled` INTEGER NOT NULL DEFAULT 1)"
         )
+    }
+}
+
+internal val MIGRATION_8_9_SQL = listOf(
+    "ALTER TABLE downloads ADD COLUMN speedLimitBps INTEGER",
+    "ALTER TABLE downloads ADD COLUMN segmentConnections INTEGER",
+    "CREATE TABLE IF NOT EXISTS `site_credentials` (" +
+        "`host` TEXT NOT NULL, " +
+        "`username` TEXT NOT NULL, " +
+        "`password` TEXT NOT NULL, " +
+        "PRIMARY KEY(`host`))"
+)
+
+val MIGRATION_8_9 = object : Migration(8, 9) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        MIGRATION_8_9_SQL.forEach(db::execSQL)
     }
 }

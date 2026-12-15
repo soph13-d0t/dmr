@@ -1,6 +1,7 @@
 package com.s0ph13.drm.ui
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -15,6 +16,10 @@ fun DrmApp(vm: MainViewModel, prefillUrl: String?, onPrefillConsumed: () -> Unit
     var screen by rememberSaveable { mutableStateOf(Screen.DOWNLOADS) }
     var browserUrl by rememberSaveable { mutableStateOf(BROWSER_HOME_URL) }
     val browserTabs = remember { BrowserTabs(browserUrl) }
+
+    LaunchedEffect(prefillUrl) {
+        if (prefillUrl != null) screen = Screen.DOWNLOADS
+    }
 
     when (screen) {
         Screen.DOWNLOADS -> DownloadsScreen(

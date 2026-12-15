@@ -14,6 +14,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -38,15 +39,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.s0ph13.drm.data.AppTheme
 import com.s0ph13.drm.data.LOW_BATTERY_PERCENT_RANGE
 import com.s0ph13.drm.data.MIN_FREE_STORAGE_MB_RANGE
 import com.s0ph13.drm.data.PARALLEL_DOWNLOADS_RANGE
+import com.s0ph13.drm.data.SiteCredential
 import com.s0ph13.drm.data.SEGMENT_CONNECTIONS_RANGE
 import com.s0ph13.drm.data.describeFolder
 import kotlinx.coroutines.launch
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.text.DateFormat
 import java.util.Date
 import kotlin.math.roundToInt
@@ -66,6 +70,8 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
     val pauseOnLowStorage by vm.pauseOnLowStorage.collectAsStateWithLifecycle()
     val minFreeStorageMb by vm.minFreeStorageMb.collectAsStateWithLifecycle()
     val speedLimitBps by vm.speedLimitBps.collectAsStateWithLifecycle()
+    val smartDownloadEnabled by vm.smartDownloadEnabled.collectAsStateWithLifecycle()
+    val siteCredentials by vm.siteCredentials.collectAsStateWithLifecycle()
     val adBlockListUrl by vm.adBlockListUrl.collectAsStateWithLifecycle()
     val adBlockLastUpdate by vm.adBlockLastUpdate.collectAsStateWithLifecycle()
 
@@ -78,6 +84,9 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
     var filterFocused by remember { mutableStateOf(false) }
     var filterUpdating by remember { mutableStateOf(false) }
     var filterStatus by remember { mutableStateOf<String?>(null) }
+    var credentialDialogOpen by remember { mutableStateOf(false) }
+    var editingCredential by remember { mutableStateOf<SiteCredential?>(null) }
+    var deletingCredential by remember { mutableStateOf<SiteCredential?>(null) }
     val scope = rememberCoroutineScope()
     LaunchedEffect(adBlockListUrl, filterFocused) {
         if (!filterFocused) filterUrl = adBlockListUrl
@@ -130,6 +139,20 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
                     )
                 }
                 Switch(checked = autoResume, onCheckedChange = vm::setAutoResume)
+            }
+            HorizontalDivider()
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Smart download", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "Offer to download a link copied to the clipboard when the app comes to the foreground.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                Switch(
+                    checked = smartDownloadEnabled,
+                    onCheckedChange = vm::setSmartDownloadEnabled
+                )
             }
             HorizontalDivider()
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -246,6 +269,47 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
                     .onFocusChanged { speedFocused = it.isFocused }
             )
             HorizontalDivider()
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Site logins", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "HTTP Basic credentials used when a download host asks for a login.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                TextButton(
+                    onClick = {
+                        editingCredential = null
+                        credentialDialogOpen = true
+                    }
+                ) {
+                    Text("Add")
+                }
+            }
+            if (siteCredentials.isEmpty()) {
+                Text("No saved logins.", style = MaterialTheme.typography.bodySmall)
+            } else {
+                siteCredentials.forEach { credential ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(credential.host, style = MaterialTheme.typography.bodyLarge)
+                            Text(credential.username, style = MaterialTheme.typography.bodySmall)
+                        }
+                        TextButton(
+                            onClick = {
+                                editingCredential = credential
+                                credentialDialogOpen = true
+                            }
+                        ) {
+                            Text("Edit")
+                        }
+                        TextButton(onClick = { deletingCredential = credential }) {
+                            Text("Delete")
+                        }
+                    }
+                }
+            }
+            HorizontalDivider()
             Text("Ad-block filter list", style = MaterialTheme.typography.titleSmall)
             OutlinedTextField(
                 value = filterUrl,
@@ -304,6 +368,38 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
             }
         }
     }
+
+    if (credentialDialogOpen) {
+        SiteCredentialDialog(
+            initial = editingCredential,
+            onDismiss = { credentialDialogOpen = false },
+            onSave = { credential ->
+                vm.saveSiteCredential(editingCredential?.host, credential)
+                credentialDialogOpen = false
+            }
+        )
+    }
+
+    deletingCredential?.let { credential ->
+        AlertDialog(
+            onDismissRequest = { deletingCredential = null },
+            title = { Text("Delete login?") },
+            text = { Text("Remove the saved login for ${credential.host}?") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        vm.deleteSiteCredential(credential.host)
+                        deletingCredential = null
+                    }
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletingCredential = null }) { Text("Cancel") }
+            }
+        )
+    }
 }
 
 private fun AppTheme.label(): String = when (this) {
@@ -312,7 +408,76 @@ private fun AppTheme.label(): String = when (this) {
     AppTheme.AMOLED -> "AMOLED"
 }
 
-private fun parseSpeedLimit(text: String): Long? {
+@Composable
+private fun SiteCredentialDialog(
+    initial: SiteCredential?,
+    onDismiss: () -> Unit,
+    onSave: (SiteCredential) -> Unit
+) {
+    var host by remember(initial?.host) { mutableStateOf(initial?.host.orEmpty()) }
+    var username by remember(initial?.host) { mutableStateOf(initial?.username.orEmpty()) }
+    var password by remember(initial?.host) { mutableStateOf(initial?.password.orEmpty()) }
+    val normalizedHost = normalizeCredentialHost(host)
+    val valid = normalizedHost != null && username.isNotBlank()
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (initial == null) "Add site login" else "Edit site login") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = host,
+                    onValueChange = { host = it },
+                    label = { Text("Host") },
+                    supportingText = { Text("For example example.com or https://example.com") },
+                    singleLine = true,
+                    isError = host.isNotBlank() && normalizedHost == null
+                )
+                OutlinedTextField(
+                    value = username,
+                    onValueChange = { username = it },
+                    label = { Text("Username") },
+                    singleLine = true,
+                    isError = username.isBlank()
+                )
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    label = { Text("Password") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password)
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = valid,
+                onClick = {
+                    onSave(
+                        SiteCredential(
+                            host = requireNotNull(normalizedHost),
+                            username = username.trim(),
+                            password = password
+                        )
+                    )
+                }
+            ) {
+                Text("Save")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
+}
+
+internal fun normalizeCredentialHost(text: String): String? {
+    val trimmed = text.trim()
+    if (trimmed.isEmpty()) return null
+    val withScheme = if (trimmed.contains("://")) trimmed else "https://$trimmed"
+    return withScheme.toHttpUrlOrNull()?.host?.lowercase()
+}
+
+internal fun parseSpeedLimit(text: String): Long? {
     val cleaned = text.trim().lowercase().replace(" ", "")
     if (cleaned.isEmpty() || cleaned == "0") return 0L
     val number = Regex("""([0-9]+(?:\.[0-9]+)?)""")
@@ -321,7 +486,7 @@ private fun parseSpeedLimit(text: String): Long? {
     return (number * multiplier).toLong().coerceAtLeast(0L)
 }
 
-private fun formatSpeedLimit(bytesPerSecond: Long): String = when {
+internal fun formatSpeedLimit(bytesPerSecond: Long): String = when {
     bytesPerSecond <= 0L -> "0"
     bytesPerSecond % (1024L * 1024L) == 0L -> "${bytesPerSecond / (1024L * 1024L)} MB/s"
     else -> "${(bytesPerSecond / 1024L).coerceAtLeast(1L)} KB/s"

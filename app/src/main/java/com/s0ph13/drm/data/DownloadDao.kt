@@ -34,6 +34,9 @@ interface DownloadDao {
     @Query("UPDATE downloads SET scheduledAt = NULL, status = 'QUEUED', error = NULL WHERE id = :id")
     suspend fun clearSchedule(id: Long)
 
+    @Query("UPDATE downloads SET speedLimitBps = :speedLimitBps, segmentConnections = :segmentConnections WHERE id = :id")
+    suspend fun updateLimits(id: Long, speedLimitBps: Long?, segmentConnections: Int?)
+
     @Insert
     suspend fun insert(item: DownloadItem): Long
 
