@@ -10,6 +10,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 
@@ -20,6 +21,7 @@ private enum class Screen { DOWNLOADS, BROWSER }
 fun DrmApp(vm: MainViewModel, prefillUrl: String?, onPrefillConsumed: () -> Unit) {
     var screen by rememberSaveable { mutableStateOf(Screen.DOWNLOADS) }
     var browserUrl by rememberSaveable { mutableStateOf(BROWSER_HOME_URL) }
+    val browserTabs = remember { BrowserTabs(browserUrl) }
 
     val bottomBar: @Composable () -> Unit = {
         NavigationBar {
@@ -47,7 +49,8 @@ fun DrmApp(vm: MainViewModel, prefillUrl: String?, onPrefillConsumed: () -> Unit
         )
 
         Screen.BROWSER -> BrowserScreen(
-            initialUrl = browserUrl,
+            vm = vm,
+            tabs = browserTabs,
             onUrlChange = { browserUrl = it },
             onDownload = { url -> vm.add(url, "") },
             onBackAtRoot = { screen = Screen.DOWNLOADS },

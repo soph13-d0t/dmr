@@ -68,6 +68,7 @@ class DownloadEngine(
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .followRedirects(true)
+        .cookieJar(WebViewCookieJar())
         .addNetworkInterceptor(CleartextRedirectInterceptor())
         .build()
 
