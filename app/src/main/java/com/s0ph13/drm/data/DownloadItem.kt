@@ -29,6 +29,8 @@ data class DownloadItem(
     val lastModified: String? = null,
     /** JSON object of extra request headers captured from the browser or entered by the user. */
     val headersJson: String? = null,
+    /** MIME type reported by the browser or a previous response, used to detect DASH manifests. */
+    val contentType: String? = null,
     /** Epoch millis at which a scheduled download should start; null for normal downloads. */
     val scheduledAt: Long? = null,
     /** Ordering key for queued downloads. Lower values start first. */

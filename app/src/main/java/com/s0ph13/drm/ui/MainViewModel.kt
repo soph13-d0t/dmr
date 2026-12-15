@@ -9,14 +9,19 @@ import com.s0ph13.drm.App
 import com.s0ph13.drm.data.AppTheme
 import com.s0ph13.drm.data.Bookmark
 import com.s0ph13.drm.data.DownloadItem
+import com.s0ph13.drm.browser.AdBlockList
 import com.s0ph13.drm.data.HistoryEntry
 import com.s0ph13.drm.data.Status
+import com.s0ph13.drm.data.UserScript
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.Request
 
 enum class DownloadFilter(val label: String) {
     ALL("All"),
@@ -74,11 +79,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val maxParallelDownloads: StateFlow<Int> get() = container.settings.maxParallelDownloads
     val segmentConnections: StateFlow<Int> get() = container.settings.segmentConnections
     val wifiOnly: StateFlow<Boolean> get() = container.settings.wifiOnly
+    val pauseOnLowBattery: StateFlow<Boolean> get() = container.settings.pauseOnLowBattery
+    val lowBatteryPercent: StateFlow<Int> get() = container.settings.lowBatteryPercent
+    val pauseOnLowStorage: StateFlow<Boolean> get() = container.settings.pauseOnLowStorage
+    val minFreeStorageMb: StateFlow<Int> get() = container.settings.minFreeStorageMb
     val speedLimitBps: StateFlow<Long> get() = container.settings.speedLimitBps
 
     val adBlockEnabled: StateFlow<Boolean> get() = container.settings.adBlockEnabled
+    val adBlockListUrl: StateFlow<String> get() = container.settings.adBlockListUrl
+    val adBlockLastUpdate: StateFlow<Long> get() = container.settings.adBlockLastUpdate
     val popupBlockingEnabled: StateFlow<Boolean> get() = container.settings.popupBlockingEnabled
     val sidebarActions: StateFlow<Set<String>> get() = container.settings.sidebarActions
+
+    val userScripts: StateFlow<List<UserScript>> = container.db.userScriptDao().observeAll()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val bookmarks: StateFlow<List<Bookmark>> = container.db.bookmarkDao().observeAll()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -94,9 +108,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun setMaxParallelDownloads(count: Int) = container.settings.setMaxParallelDownloads(count)
     fun setSegmentConnections(count: Int) = container.settings.setSegmentConnections(count)
     fun setWifiOnly(enabled: Boolean) = container.settings.setWifiOnly(enabled)
+    fun setPauseOnLowBattery(enabled: Boolean) =
+        container.settings.setPauseOnLowBattery(enabled)
+    fun setLowBatteryPercent(percent: Int) = container.settings.setLowBatteryPercent(percent)
+    fun setPauseOnLowStorage(enabled: Boolean) =
+        container.settings.setPauseOnLowStorage(enabled)
+    fun setMinFreeStorageMb(megabytes: Int) = container.settings.setMinFreeStorageMb(megabytes)
     fun setSpeedLimitBps(bytesPerSecond: Long) =
         container.settings.setSpeedLimitBps(bytesPerSecond)
     fun setAdBlockEnabled(enabled: Boolean) = container.settings.setAdBlockEnabled(enabled)
+    fun setAdBlockListUrl(url: String) = container.settings.setAdBlockListUrl(url)
     fun setPopupBlockingEnabled(enabled: Boolean) =
         container.settings.setPopupBlockingEnabled(enabled)
     fun setSidebarAction(id: String, enabled: Boolean) =
@@ -132,9 +153,28 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         url: String,
         name: String,
         headers: Map<String, String> = emptyMap(),
-        scheduledAt: Long? = null
+        scheduledAt: Long? = null,
+        contentType: String? = null
     ) {
-        viewModelScope.launch { engine.enqueue(url, name, headers, scheduledAt) }
+        viewModelScope.launch { engine.enqueue(url, name, headers, scheduledAt, contentType) }
+    }
+
+    suspend fun updateAdBlockList(): Result<Int> = runCatching {
+        withContext(Dispatchers.IO) {
+            val url = container.settings.adBlockListUrl.value.trim()
+            require(url.startsWith("http://") || url.startsWith("https://")) {
+                "Enter an http(s) filter-list URL"
+            }
+            val request = Request.Builder().url(url).build()
+            val text = engine.httpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) error("HTTP ${response.code}")
+                response.body?.string() ?: error("Empty filter list")
+            }
+            val count = AdBlockList(container).save(text)
+            check(count > 0) { "No hosts found in the filter list" }
+            container.settings.setAdBlockLastUpdate(System.currentTimeMillis())
+            count
+        }
     }
 
     fun addBatch(urls: List<String>) {
@@ -171,6 +211,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun clearHistory() {
         viewModelScope.launch { container.db.historyDao().clear() }
+    }
+
+    fun saveUserScript(script: UserScript) {
+        viewModelScope.launch {
+            val dao = container.db.userScriptDao()
+            if (script.id == 0L) dao.insert(script) else dao.update(script)
+        }
+    }
+
+    fun deleteUserScript(id: Long) {
+        viewModelScope.launch { container.db.userScriptDao().deleteById(id) }
     }
 
     fun pause(id: Long) = engine.pause(id)

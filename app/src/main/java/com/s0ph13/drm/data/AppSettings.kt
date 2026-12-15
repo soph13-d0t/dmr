@@ -7,8 +7,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-val PARALLEL_DOWNLOADS_RANGE = 1..10
-val SEGMENT_CONNECTIONS_RANGE = 1..16
+val PARALLEL_DOWNLOADS_RANGE = 1..32
+val SEGMENT_CONNECTIONS_RANGE = 1..32
+val LOW_BATTERY_PERCENT_RANGE = 5..50
+val MIN_FREE_STORAGE_MB_RANGE = 50..5000
+
+const val DEFAULT_AD_BLOCK_LIST_URL =
+    "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts"
 
 /** UI theme. [AMOLED] uses a pure black background for OLED panels. */
 enum class AppTheme { SYSTEM, LIGHT, AMOLED }
@@ -50,9 +55,21 @@ class AppSettings(context: Context) {
         prefs.getInt(KEY_SEGMENT_CONNECTIONS, 4).coerceIn(SEGMENT_CONNECTIONS_RANGE)
     )
     private val _wifiOnly = MutableStateFlow(prefs.getBoolean(KEY_WIFI_ONLY, false))
+    private val _pauseOnLowBattery = MutableStateFlow(prefs.getBoolean(KEY_PAUSE_LOW_BATTERY, false))
+    private val _lowBatteryPercent = MutableStateFlow(
+        prefs.getInt(KEY_LOW_BATTERY_PERCENT, 15).coerceIn(LOW_BATTERY_PERCENT_RANGE)
+    )
+    private val _pauseOnLowStorage = MutableStateFlow(prefs.getBoolean(KEY_PAUSE_LOW_STORAGE, false))
+    private val _minFreeStorageMb = MutableStateFlow(
+        prefs.getInt(KEY_MIN_FREE_STORAGE_MB, 200).coerceIn(MIN_FREE_STORAGE_MB_RANGE)
+    )
     private val _speedLimitBps =
         MutableStateFlow(prefs.getLong(KEY_SPEED_LIMIT, 0L).coerceAtLeast(0L))
     private val _adBlockEnabled = MutableStateFlow(prefs.getBoolean(KEY_AD_BLOCK, true))
+    private val _adBlockListUrl = MutableStateFlow(
+        prefs.getString(KEY_AD_BLOCK_LIST_URL, DEFAULT_AD_BLOCK_LIST_URL) ?: DEFAULT_AD_BLOCK_LIST_URL
+    )
+    private val _adBlockLastUpdate = MutableStateFlow(prefs.getLong(KEY_AD_BLOCK_LAST_UPDATE, 0L))
     private val _popupBlockingEnabled = MutableStateFlow(prefs.getBoolean(KEY_POPUP_BLOCKING, true))
     private val _sidebarActions = MutableStateFlow(readSidebarActions())
 
@@ -74,11 +91,25 @@ class AppSettings(context: Context) {
     /** Only start downloads while connected to Wi-Fi or Ethernet. */
     val wifiOnly: StateFlow<Boolean> = _wifiOnly.asStateFlow()
 
+    /** Wait for charging or a battery level above [lowBatteryPercent]. */
+    val pauseOnLowBattery: StateFlow<Boolean> = _pauseOnLowBattery.asStateFlow()
+    val lowBatteryPercent: StateFlow<Int> = _lowBatteryPercent.asStateFlow()
+
+    /** Wait for enough free space in the download directory. */
+    val pauseOnLowStorage: StateFlow<Boolean> = _pauseOnLowStorage.asStateFlow()
+    val minFreeStorageMb: StateFlow<Int> = _minFreeStorageMb.asStateFlow()
+
     /** Global download cap in bytes/second; 0 means unlimited. */
     val speedLimitBps: StateFlow<Long> = _speedLimitBps.asStateFlow()
 
     /** Block requests to known ad and tracker hosts in the browser. */
     val adBlockEnabled: StateFlow<Boolean> = _adBlockEnabled.asStateFlow()
+
+    /** URL of the hosts/domain list used for ad blocking. */
+    val adBlockListUrl: StateFlow<String> = _adBlockListUrl.asStateFlow()
+
+    /** Epoch millis of the last successful filter-list update; 0 means never. */
+    val adBlockLastUpdate: StateFlow<Long> = _adBlockLastUpdate.asStateFlow()
 
     /** Block popup windows that were not opened by a user gesture. */
     val popupBlockingEnabled: StateFlow<Boolean> = _popupBlockingEnabled.asStateFlow()
@@ -125,6 +156,28 @@ class AppSettings(context: Context) {
         _wifiOnly.value = enabled
     }
 
+    fun setPauseOnLowBattery(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_PAUSE_LOW_BATTERY, enabled).apply()
+        _pauseOnLowBattery.value = enabled
+    }
+
+    fun setLowBatteryPercent(percent: Int) {
+        val value = percent.coerceIn(LOW_BATTERY_PERCENT_RANGE)
+        prefs.edit().putInt(KEY_LOW_BATTERY_PERCENT, value).apply()
+        _lowBatteryPercent.value = value
+    }
+
+    fun setPauseOnLowStorage(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_PAUSE_LOW_STORAGE, enabled).apply()
+        _pauseOnLowStorage.value = enabled
+    }
+
+    fun setMinFreeStorageMb(megabytes: Int) {
+        val value = megabytes.coerceIn(MIN_FREE_STORAGE_MB_RANGE)
+        prefs.edit().putInt(KEY_MIN_FREE_STORAGE_MB, value).apply()
+        _minFreeStorageMb.value = value
+    }
+
     fun setSpeedLimitBps(bytesPerSecond: Long) {
         val value = bytesPerSecond.coerceAtLeast(0L)
         prefs.edit().putLong(KEY_SPEED_LIMIT, value).apply()
@@ -134,6 +187,17 @@ class AppSettings(context: Context) {
     fun setAdBlockEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_AD_BLOCK, enabled).apply()
         _adBlockEnabled.value = enabled
+    }
+
+    fun setAdBlockListUrl(url: String) {
+        val value = url.trim()
+        prefs.edit().putString(KEY_AD_BLOCK_LIST_URL, value).apply()
+        _adBlockListUrl.value = value
+    }
+
+    fun setAdBlockLastUpdate(timestamp: Long) {
+        prefs.edit().putLong(KEY_AD_BLOCK_LAST_UPDATE, timestamp).apply()
+        _adBlockLastUpdate.value = timestamp
     }
 
     fun setPopupBlockingEnabled(enabled: Boolean) {
@@ -172,8 +236,14 @@ class AppSettings(context: Context) {
         const val KEY_MAX_PARALLEL = "max_parallel_downloads"
         const val KEY_SEGMENT_CONNECTIONS = "segment_connections"
         const val KEY_WIFI_ONLY = "wifi_only"
+        const val KEY_PAUSE_LOW_BATTERY = "pause_on_low_battery"
+        const val KEY_LOW_BATTERY_PERCENT = "low_battery_percent"
+        const val KEY_PAUSE_LOW_STORAGE = "pause_on_low_storage"
+        const val KEY_MIN_FREE_STORAGE_MB = "min_free_storage_mb"
         const val KEY_SPEED_LIMIT = "speed_limit_bps"
         const val KEY_AD_BLOCK = "browser_ad_block"
+        const val KEY_AD_BLOCK_LIST_URL = "browser_ad_block_list_url"
+        const val KEY_AD_BLOCK_LAST_UPDATE = "browser_ad_block_last_update"
         const val KEY_POPUP_BLOCKING = "browser_popup_blocking"
         const val KEY_SIDEBAR_ACTIONS = "browser_sidebar_actions"
     }

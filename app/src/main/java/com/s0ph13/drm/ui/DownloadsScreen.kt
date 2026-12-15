@@ -104,6 +104,33 @@ fun DownloadsScreen(
         }
     }
 
+    val importFileLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val text = runCatching {
+                context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                    ?: error("Cannot open import file")
+            }.getOrNull()
+            if (text == null) {
+                Toast.makeText(context, "Import failed", Toast.LENGTH_SHORT).show()
+            } else {
+                val urls = parseUrls(text)
+                if (urls.isEmpty()) {
+                    Toast.makeText(context, "No valid links found", Toast.LENGTH_SHORT).show()
+                } else {
+                    vm.addBatch(urls)
+                    Toast.makeText(
+                        context,
+                        "Added ${urls.size} downloads",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    showImport = false
+                }
+            }
+        }
+    }
+
     LaunchedEffect(prefillUrl) { if (prefillUrl != null) showAdd = true }
 
     Scaffold(
@@ -207,6 +234,9 @@ fun DownloadsScreen(
                 vm.addBatch(urls)
                 Toast.makeText(context, "Added ${urls.size} downloads", Toast.LENGTH_SHORT).show()
                 showImport = false
+            },
+            onImportFile = {
+                importFileLauncher.launch(arrayOf("text/plain", "text/*"))
             }
         )
     }
@@ -413,7 +443,8 @@ private fun AddDialog(
 @Composable
 private fun ImportDialog(
     onDismiss: () -> Unit,
-    onConfirm: (List<String>) -> Unit
+    onConfirm: (List<String>) -> Unit,
+    onImportFile: () -> Unit
 ) {
     var text by remember { mutableStateOf("") }
     val clipboard = LocalClipboardManager.current
@@ -444,6 +475,9 @@ private fun ImportDialog(
                 ) {
                     Text("Paste from clipboard")
                 }
+                TextButton(onClick = onImportFile) {
+                    Text("Import from file")
+                }
                 if (urls.isNotEmpty()) {
                     Text("${urls.size} valid link(s)", style = MaterialTheme.typography.bodySmall)
                 }
@@ -458,7 +492,7 @@ private fun ImportDialog(
     )
 }
 
-private fun parseUrls(text: String): List<String> =
+internal fun parseUrls(text: String): List<String> =
     text.lineSequence()
         .map { it.trim() }
         .filter { it.isNotEmpty() }

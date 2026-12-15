@@ -6,14 +6,15 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
-    entities = [DownloadItem::class, Bookmark::class, HistoryEntry::class],
-    version = 7,
+    entities = [DownloadItem::class, Bookmark::class, HistoryEntry::class, UserScript::class],
+    version = 8,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun dao(): DownloadDao
     abstract fun bookmarkDao(): BookmarkDao
     abstract fun historyDao(): HistoryDao
+    abstract fun userScriptDao(): UserScriptDao
 }
 
 val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -65,5 +66,19 @@ val MIGRATION_6_7 = object : Migration(6, 7) {
         db.execSQL("ALTER TABLE downloads ADD COLUMN headersJson TEXT")
         db.execSQL("ALTER TABLE downloads ADD COLUMN scheduledAt INTEGER")
         db.execSQL("ALTER TABLE downloads ADD COLUMN queuePosition INTEGER NOT NULL DEFAULT 0")
+    }
+}
+
+val MIGRATION_7_8 = object : Migration(7, 8) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE downloads ADD COLUMN contentType TEXT")
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `user_scripts` (" +
+                "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                "`name` TEXT NOT NULL, " +
+                "`urlPattern` TEXT NOT NULL, " +
+                "`code` TEXT NOT NULL, " +
+                "`enabled` INTEGER NOT NULL DEFAULT 1)"
+        )
     }
 }
