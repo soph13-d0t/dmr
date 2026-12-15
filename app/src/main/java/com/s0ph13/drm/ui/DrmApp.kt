@@ -7,7 +7,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 
-private enum class Screen { DOWNLOADS, BROWSER, SETTINGS }
+private enum class Screen { DOWNLOADS, BROWSER, BROWSER_SETTINGS, SETTINGS }
 
 /** Root of the UI: swaps between downloads, the in-app browser, and settings. */
 @Composable
@@ -30,7 +30,14 @@ fun DrmApp(vm: MainViewModel, prefillUrl: String?, onPrefillConsumed: () -> Unit
             tabs = browserTabs,
             onUrlChange = { browserUrl = it },
             onDownload = { url, mime, headers -> vm.add(url, "", headers, contentType = mime) },
+            onOpenBrowserSettings = { screen = Screen.BROWSER_SETTINGS },
             onBackAtRoot = { screen = Screen.DOWNLOADS }
+        )
+
+        Screen.BROWSER_SETTINGS -> BrowserSettingsScreen(
+            vm = vm,
+            blockedCount = browserTabs.active.blockedCount,
+            onBack = { screen = Screen.BROWSER }
         )
 
         Screen.SETTINGS -> SettingsScreen(
