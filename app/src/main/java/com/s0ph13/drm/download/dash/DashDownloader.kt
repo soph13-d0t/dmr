@@ -28,7 +28,9 @@ class DashDownloader(
     private val client: OkHttpClient,
     private val rateLimiter: RateLimiter,
     private val headers: Map<String, String>,
-    private val maxConcurrent: Int = 6
+    private val maxConcurrent: Int = 6,
+    private val itemRateLimiter: RateLimiter? = null,
+    private val authByHost: Map<String, String> = emptyMap()
 ) {
     suspend fun download(
         manifestUrl: HttpUrl,
@@ -138,6 +140,7 @@ class DashDownloader(
                         val read = input.read(buffer)
                         if (read == -1) break
                         rateLimiter.acquire(read)
+                        itemRateLimiter?.acquire(read)
                         output.write(buffer, 0, read)
                         onBytes(read.toLong())
                     }
@@ -169,6 +172,9 @@ class DashDownloader(
             .url(url)
             .apply {
                 headers.forEach { (name, value) -> header(name, value) }
+                if (headers.keys.none { it.equals("Authorization", ignoreCase = true) }) {
+                    authByHost[url.host.lowercase()]?.let { header("Authorization", it) }
+                }
                 header("Accept-Encoding", "identity")
                 if (range != null) header("Range", "bytes=${range.first}-${range.last}")
             }

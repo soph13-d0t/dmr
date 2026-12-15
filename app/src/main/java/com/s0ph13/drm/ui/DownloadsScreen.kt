@@ -45,12 +45,15 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -59,11 +62,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.s0ph13.drm.data.DownloadItem
+import com.s0ph13.drm.data.SEGMENT_CONNECTIONS_RANGE
 import com.s0ph13.drm.data.Status
 import com.s0ph13.drm.download.etaSeconds
 import com.s0ph13.drm.download.formatDuration
@@ -72,6 +77,7 @@ import java.io.File
 import java.text.DateFormat
 import java.util.Calendar
 import java.util.Date
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -87,9 +93,11 @@ fun DownloadsScreen(
     val searchQuery by vm.searchQuery.collectAsStateWithLifecycle()
     val downloadFilter by vm.downloadFilter.collectAsStateWithLifecycle()
     val speeds by vm.speeds.collectAsStateWithLifecycle()
+    val globalSegmentConnections by vm.segmentConnections.collectAsStateWithLifecycle()
     var showAdd by remember { mutableStateOf(false) }
     var showImport by remember { mutableStateOf(false) }
     var showOverflow by remember { mutableStateOf(false) }
+    var editingLimits by remember { mutableStateOf<DownloadItem?>(null) }
     val context = LocalContext.current
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("text/plain")
@@ -231,6 +239,7 @@ fun DownloadsScreen(
                             onMoveUp = { vm.moveQueue(item.id, -1) },
                             onMoveDown = { vm.moveQueue(item.id, 1) },
                             onRemove = { vm.remove(item.id) },
+                            onEditLimits = { editingLimits = item },
                             onOpen = { openFile(context, item) }
                         )
                     }
@@ -242,11 +251,33 @@ fun DownloadsScreen(
     if (showAdd) {
         AddDialog(
             initialUrl = prefillUrl ?: "",
+            globalSegmentConnections = globalSegmentConnections,
             onDismiss = { showAdd = false; onPrefillConsumed() },
-            onConfirm = { url, name, headers, scheduledAt ->
-                vm.add(url, name, headers, scheduledAt)
+            onConfirm = { url, name, headers, scheduledAt, speedLimitBps, segmentConnections, username, password ->
+                vm.add(
+                    url = url,
+                    name = name,
+                    headers = headers,
+                    scheduledAt = scheduledAt,
+                    speedLimitBps = speedLimitBps,
+                    segmentConnections = segmentConnections,
+                    username = username,
+                    password = password
+                )
                 showAdd = false
                 onPrefillConsumed()
+            }
+        )
+    }
+
+    editingLimits?.let { item ->
+        EditLimitsDialog(
+            item = item,
+            globalSegmentConnections = globalSegmentConnections,
+            onDismiss = { editingLimits = null },
+            onSave = { speedLimitBps, segmentConnections ->
+                vm.updateLimits(item.id, speedLimitBps, segmentConnections)
+                editingLimits = null
             }
         )
     }
@@ -276,6 +307,7 @@ private fun DownloadRow(
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
     onRemove: () -> Unit,
+    onEditLimits: () -> Unit,
     onOpen: () -> Unit
 ) {
     val context = LocalContext.current
@@ -328,19 +360,30 @@ private fun DownloadRow(
                 if (item.status == Status.COMPLETED) "$label • $total" else "$label • $done / $total$rate",
                 style = MaterialTheme.typography.bodySmall
             )
+            val limits = buildList {
+                item.speedLimitBps?.let { add(if (it > 0) "Limit ${formatSpeedLimit(it)}" else "No speed limit") }
+                item.segmentConnections?.let { add("$it connections") }
+            }
+            if (limits.isNotEmpty()) {
+                Text(limits.joinToString(" • "), style = MaterialTheme.typography.bodySmall)
+            }
 
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 when (item.status) {
                     Status.QUEUED -> {
                         TextButton(onClick = onMoveUp) { Text("Up") }
                         TextButton(onClick = onMoveDown) { Text("Down") }
+                        TextButton(onClick = onEditLimits) { Text("Limits") }
                         TextButton(onClick = onPause) { Text("Pause") }
                     }
                     Status.DOWNLOADING -> TextButton(onClick = onPause) { Text("Pause") }
                     Status.SCHEDULED -> {
                         TextButton(onClick = onStartNow) { Text("Start now") }
                     }
-                    Status.PAUSED -> TextButton(onClick = onResume) { Text("Resume") }
+                    Status.PAUSED -> {
+                        TextButton(onClick = onResume) { Text("Resume") }
+                        TextButton(onClick = onEditLimits) { Text("Limits") }
+                    }
                     Status.FAILED -> TextButton(onClick = onResume) { Text("Retry") }
                     Status.COMPLETED -> TextButton(onClick = onOpen) { Text("Open") }
                 }
@@ -355,24 +398,45 @@ private fun DownloadRow(
 @Composable
 private fun AddDialog(
     initialUrl: String,
+    globalSegmentConnections: Int,
     onDismiss: () -> Unit,
-    onConfirm: (url: String, name: String, headers: Map<String, String>, scheduledAt: Long?) -> Unit
+    onConfirm: (
+        url: String,
+        name: String,
+        headers: Map<String, String>,
+        scheduledAt: Long?,
+        speedLimitBps: Long?,
+        segmentConnections: Int?,
+        username: String?,
+        password: String?
+    ) -> Unit
 ) {
     var url by remember { mutableStateOf(initialUrl) }
     var name by remember { mutableStateOf("") }
     var headersText by remember { mutableStateOf("") }
     var scheduledAt by remember { mutableStateOf<Long?>(null) }
+    var speedText by remember { mutableStateOf("") }
+    var overrideConnections by remember { mutableStateOf(false) }
+    var connections by remember { mutableIntStateOf(globalSegmentConnections) }
+    var username by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
     var showHttpWarning by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val valid = url.trim().toHttpUrlOrNull() != null
     val insecure = url.trim().toHttpUrlOrNull()?.scheme == "http"
+    val parsedSpeed = if (speedText.isBlank()) null else parseSpeedLimit(speedText)
+    val speedValid = speedText.isBlank() || parsedSpeed != null
 
     fun submit() {
         onConfirm(
             url.trim(),
             name.trim(),
             parseHeaderLines(headersText),
-            scheduledAt
+            scheduledAt,
+            parsedSpeed,
+            if (overrideConnections) connections else null,
+            username.trim().takeIf { it.isNotEmpty() },
+            password.takeIf { it.isNotEmpty() }
         )
     }
 
@@ -406,6 +470,56 @@ private fun AddDialog(
                     minLines = 2,
                     maxLines = 4
                 )
+                OutlinedTextField(
+                    value = speedText,
+                    onValueChange = { speedText = it },
+                    label = { Text("Speed limit (optional)") },
+                    supportingText = { Text("For example 2 MB/s. Blank uses the global limit.") },
+                    singleLine = true,
+                    isError = !speedValid,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Custom connections", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "Blank uses the global setting ($globalSegmentConnections).",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    Switch(
+                        checked = overrideConnections,
+                        onCheckedChange = {
+                            overrideConnections = it
+                            if (it) connections = globalSegmentConnections
+                        }
+                    )
+                }
+                if (overrideConnections) {
+                    Text("Connections: $connections")
+                    Slider(
+                        value = connections.toFloat(),
+                        onValueChange = { connections = it.roundToInt() },
+                        valueRange = SEGMENT_CONNECTIONS_RANGE.first.toFloat()..
+                            SEGMENT_CONNECTIONS_RANGE.last.toFloat(),
+                        steps = SEGMENT_CONNECTIONS_RANGE.last - SEGMENT_CONNECTIONS_RANGE.first - 1
+                    )
+                }
+                Text("Site login (optional)", style = MaterialTheme.typography.titleSmall)
+                OutlinedTextField(
+                    value = username,
+                    onValueChange = { username = it },
+                    label = { Text("Username") },
+                    singleLine = true
+                )
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    label = { Text("Password") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password)
+                )
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     TextButton(
                         onClick = {
@@ -429,7 +543,7 @@ private fun AddDialog(
                 onClick = {
                     if (insecure) showHttpWarning = true else submit()
                 },
-                enabled = valid
+                enabled = valid && speedValid
             ) {
                 Text("Download")
             }
@@ -462,6 +576,84 @@ private fun AddDialog(
             }
         )
     }
+}
+
+@Composable
+private fun EditLimitsDialog(
+    item: DownloadItem,
+    globalSegmentConnections: Int,
+    onDismiss: () -> Unit,
+    onSave: (speedLimitBps: Long?, segmentConnections: Int?) -> Unit
+) {
+    var speedText by remember(item.id) {
+        mutableStateOf(item.speedLimitBps?.let(::formatSpeedLimit).orEmpty())
+    }
+    var overrideConnections by remember(item.id) {
+        mutableStateOf(item.segmentConnections != null)
+    }
+    var connections by remember(item.id) {
+        mutableIntStateOf(item.segmentConnections ?: globalSegmentConnections)
+    }
+    val parsedSpeed = if (speedText.isBlank()) null else parseSpeedLimit(speedText)
+    val speedValid = speedText.isBlank() || parsedSpeed != null
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Download limits") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = speedText,
+                    onValueChange = { speedText = it },
+                    label = { Text("Speed limit") },
+                    supportingText = { Text("For example 2 MB/s. Blank uses the global limit.") },
+                    singleLine = true,
+                    isError = !speedValid,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Custom connections", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "Off uses the global setting ($globalSegmentConnections).",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    Switch(
+                        checked = overrideConnections,
+                        onCheckedChange = {
+                            overrideConnections = it
+                            if (it) connections = globalSegmentConnections
+                        }
+                    )
+                }
+                if (overrideConnections) {
+                    Text("Connections: $connections")
+                    Slider(
+                        value = connections.toFloat(),
+                        onValueChange = { connections = it.roundToInt() },
+                        valueRange = SEGMENT_CONNECTIONS_RANGE.first.toFloat()..
+                            SEGMENT_CONNECTIONS_RANGE.last.toFloat(),
+                        steps = SEGMENT_CONNECTIONS_RANGE.last - SEGMENT_CONNECTIONS_RANGE.first - 1
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = speedValid,
+                onClick = {
+                    onSave(
+                        parsedSpeed,
+                        if (overrideConnections) connections else null
+                    )
+                }
+            ) {
+                Text("Save")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
 }
 
 @Composable
