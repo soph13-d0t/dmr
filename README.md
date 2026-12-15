@@ -93,7 +93,8 @@ app/src/main/java/com/s0ph13/drm/
   download/ContentType.kt       Extension inference from `Content-Type`
   download/SpeedTracker.kt      Smoothed speed, ETA and duration formatting
   ui/                           Compose screen, ViewModel, MainActivity
-  ui/DrmApp.kt                  Root: bottom navigation between downloads and the browser
+  ui/DrmApp.kt                  Root: switches between downloads, browser, and settings
+  ui/SettingsScreen.kt          Full-screen theme, download location, and download options
   ui/BrowserScreen.kt           Multi-tab WebView browser, sidebar, media sniffing, grabber, privacy, bookmarks/history, find-in-page, desktop mode
   ui/BrowserUrls.kt             Address-bar URL/search normalization
   ui/Theme.kt                   Light, dark and AMOLED color schemes

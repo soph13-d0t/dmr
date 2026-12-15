@@ -4,12 +4,9 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
 import android.text.format.Formatter
 import android.webkit.MimeTypeMap
 import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,20 +24,19 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -58,10 +54,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.s0ph13.drm.data.AppTheme
 import com.s0ph13.drm.data.DownloadItem
 import com.s0ph13.drm.data.Status
-import com.s0ph13.drm.data.describeFolder
 import com.s0ph13.drm.download.etaSeconds
 import com.s0ph13.drm.download.formatDuration
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -73,19 +67,15 @@ fun DownloadsScreen(
     vm: MainViewModel,
     prefillUrl: String?,
     onPrefillConsumed: () -> Unit,
-    bottomBar: @Composable () -> Unit
+    onOpenBrowser: () -> Unit,
+    onOpenSettings: () -> Unit
 ) {
     val items by vm.downloads.collectAsStateWithLifecycle()
     val filteredItems by vm.filteredDownloads.collectAsStateWithLifecycle()
     val searchQuery by vm.searchQuery.collectAsStateWithLifecycle()
     val downloadFilter by vm.downloadFilter.collectAsStateWithLifecycle()
     val speeds by vm.speeds.collectAsStateWithLifecycle()
-    val folder by vm.downloadFolder.collectAsStateWithLifecycle()
-    val theme by vm.theme.collectAsStateWithLifecycle()
-    val autoResume by vm.autoResume.collectAsStateWithLifecycle()
-    val segmentedDownloads by vm.segmentedDownloads.collectAsStateWithLifecycle()
     var showAdd by remember { mutableStateOf(false) }
-    var showSettings by remember { mutableStateOf(false) }
     val context = LocalContext.current
 
     LaunchedEffect(prefillUrl) { if (prefillUrl != null) showAdd = true }
@@ -95,7 +85,10 @@ fun DownloadsScreen(
             TopAppBar(
                 title = { Text("Downloads") },
                 actions = {
-                    IconButton(onClick = { showSettings = true }) {
+                    IconButton(onClick = onOpenBrowser) {
+                        Icon(Icons.Default.Search, contentDescription = "Browser")
+                    }
+                    IconButton(onClick = onOpenSettings) {
                         Icon(Icons.Default.Settings, contentDescription = "Settings")
                     }
                 }
@@ -105,8 +98,7 @@ fun DownloadsScreen(
             FloatingActionButton(onClick = { showAdd = true }) {
                 Icon(Icons.Default.Add, contentDescription = "Add download")
             }
-        },
-        bottomBar = bottomBar
+        }
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
             OutlinedTextField(
@@ -162,21 +154,6 @@ fun DownloadsScreen(
         }
     }
 
-    if (showSettings) {
-        SettingsDialog(
-            theme = theme,
-            folder = folder,
-            autoResume = autoResume,
-            segmentedDownloads = segmentedDownloads,
-            onThemeChange = vm::setTheme,
-            onAutoResumeChange = vm::setAutoResume,
-            onSegmentedDownloadsChange = vm::setSegmentedDownloads,
-            onChoose = { vm.setDownloadFolder(it); showSettings = false },
-            onReset = { vm.resetDownloadFolder(); showSettings = false },
-            onDismiss = { showSettings = false }
-        )
-    }
-
     if (showAdd) {
         AddDialog(
             initialUrl = prefillUrl ?: "",
@@ -188,95 +165,6 @@ fun DownloadsScreen(
             }
         )
     }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun SettingsDialog(
-    theme: AppTheme,
-    folder: String?,
-    autoResume: Boolean,
-    segmentedDownloads: Boolean,
-    onThemeChange: (AppTheme) -> Unit,
-    onAutoResumeChange: (Boolean) -> Unit,
-    onSegmentedDownloadsChange: (Boolean) -> Unit,
-    onChoose: (Uri) -> Unit,
-    onReset: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-        if (uri != null) onChoose(uri)
-    }
-    val current = folder?.let { describeFolder(it) }
-        ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) "Downloads (default)"
-        else "App storage (default)"
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Settings") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("Theme", style = MaterialTheme.typography.titleSmall)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    AppTheme.entries.forEach { option ->
-                        FilterChip(
-                            selected = option == theme,
-                            onClick = { onThemeChange(option) },
-                            label = { Text(option.label()) }
-                        )
-                    }
-                }
-                HorizontalDivider()
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Resume on app start", style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            "Continue downloads that were interrupted when the app last closed.",
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                    }
-                    Switch(checked = autoResume, onCheckedChange = onAutoResumeChange)
-                }
-                HorizontalDivider()
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Multi-connection downloads", style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            "Use parallel HTTP range requests when the server supports them.",
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                    }
-                    Switch(
-                        checked = segmentedDownloads,
-                        onCheckedChange = onSegmentedDownloadsChange
-                    )
-                }
-                HorizontalDivider()
-                Text("Download location", style = MaterialTheme.typography.titleSmall)
-                Text(current, style = MaterialTheme.typography.bodyLarge)
-                Text(
-                    "Finished downloads are saved here. Downloads in progress are kept in " +
-                        "app storage so they can resume, and move when they finish.",
-                    style = MaterialTheme.typography.bodySmall
-                )
-                if (folder != null) {
-                    TextButton(onClick = onReset) { Text("Use default") }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = { picker.launch(null) }) { Text("Choose folder") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Close") }
-        }
-    )
-}
-
-private fun AppTheme.label(): String = when (this) {
-    AppTheme.SYSTEM -> "System"
-    AppTheme.LIGHT -> "Light"
-    AppTheme.AMOLED -> "AMOLED"
 }
 
 @Composable
