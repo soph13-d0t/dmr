@@ -90,6 +90,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -288,6 +289,7 @@ fun BrowserScreen(
     tabs: BrowserTabs,
     onUrlChange: (String) -> Unit,
     onDownload: (String, String?, Map<String, String>) -> Unit,
+    onOpenBrowserSettings: () -> Unit,
     onBackAtRoot: () -> Unit
 ) {
     val context = LocalContext.current
@@ -323,7 +325,6 @@ fun BrowserScreen(
     var showFindBar by rememberSaveable { mutableStateOf(false) }
     var sidebarVisible by rememberSaveable { mutableStateOf(true) }
     var desktopMode by rememberSaveable { mutableStateOf(tabs.desktopMode) }
-    var showBrowserSettings by remember { mutableStateOf(false) }
     var showUserScripts by remember { mutableStateOf(false) }
     var showGrabber by remember { mutableStateOf(false) }
     var grabberItems by remember { mutableStateOf<List<GrabberItem>>(emptyList()) }
@@ -632,7 +633,7 @@ fun BrowserScreen(
                                 },
                                 onClick = {
                                     menuOpen = false
-                                    showBrowserSettings = true
+                                    onOpenBrowserSettings()
                                 }
                             )
                             DropdownMenuItem(
@@ -1005,7 +1006,7 @@ fun BrowserScreen(
                         visible = sidebarVisible,
                         onToggle = { sidebarVisible = !sidebarVisible },
                         visibleActions = sidebarActions,
-                        onCustomize = { showBrowserSettings = true },
+                        onCustomize = onOpenBrowserSettings,
                         canGoBack = active.canGoBack,
                         canGoForward = active.canGoForward,
                         loading = active.loading,
@@ -1296,21 +1297,6 @@ fun BrowserScreen(
         )
     }
 
-    if (showBrowserSettings) {
-        BrowserSettingsDialog(
-            adBlockEnabled = adBlockEnabled,
-            popupBlockingEnabled = popupBlockingEnabled,
-            sidebarActions = sidebarActions,
-            blockedCount = active.blockedCount,
-            onAdBlockChange = vm::setAdBlockEnabled,
-            onPopupBlockingChange = vm::setPopupBlockingEnabled,
-            onSidebarActionChange = { action, enabled ->
-                vm.setSidebarAction(action.id, enabled)
-            },
-            onDismiss = { showBrowserSettings = false }
-        )
-    }
-
     if (showUserScripts) {
         UserScriptsDialog(
             scripts = userScripts,
@@ -1509,71 +1495,77 @@ private fun UserScriptEditor(
 }
 
 @Composable
-private fun BrowserSettingsDialog(
-    adBlockEnabled: Boolean,
-    popupBlockingEnabled: Boolean,
-    sidebarActions: Set<String>,
+fun BrowserSettingsScreen(
+    vm: MainViewModel,
     blockedCount: Int,
-    onAdBlockChange: (Boolean) -> Unit,
-    onPopupBlockingChange: (Boolean) -> Unit,
-    onSidebarActionChange: (BrowserSidebarAction, Boolean) -> Unit,
-    onDismiss: () -> Unit
+    onBack: () -> Unit
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Browser settings") },
-        text = {
-            Column(
-                modifier = Modifier
-                    .heightIn(max = 480.dp)
-                    .verticalScroll(rememberScrollState())
-            ) {
-                SettingSwitchRow(
-                    title = "Ad blocking",
-                    subtitle = "Block known ad and tracker hosts",
-                    checked = adBlockEnabled,
-                    onCheckedChange = onAdBlockChange
-                )
-                SettingSwitchRow(
-                    title = "Popup blocking",
-                    subtitle = "Block popups that were not opened by a tap",
-                    checked = popupBlockingEnabled,
-                    onCheckedChange = onPopupBlockingChange
-                )
-                if (blockedCount > 0) {
-                    Text(
-                        "Blocked on this tab: $blockedCount",
-                        style = MaterialTheme.typography.labelSmall,
-                        modifier = Modifier.padding(vertical = 4.dp)
-                    )
-                }
-                HorizontalDivider(Modifier.padding(vertical = 8.dp))
-                Text("Quick actions", style = MaterialTheme.typography.titleSmall)
-                BrowserSidebarAction.entries.forEach { action ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .combinedClickable {
-                                onSidebarActionChange(action, action.id !in sidebarActions)
-                            }
-                            .padding(vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Checkbox(
-                            checked = action.id in sidebarActions,
-                            onCheckedChange = { checked ->
-                                onSidebarActionChange(action, checked)
-                            }
-                        )
-                        Text(action.label)
+    val adBlockEnabled by vm.adBlockEnabled.collectAsStateWithLifecycle()
+    val popupBlockingEnabled by vm.popupBlockingEnabled.collectAsStateWithLifecycle()
+    val sidebarActions by vm.sidebarActions.collectAsStateWithLifecycle()
+
+    BackHandler(onBack = onBack)
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Browser settings") },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Done") }
+            )
         }
-    )
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp)
+        ) {
+            SettingSwitchRow(
+                title = "Ad blocking",
+                subtitle = "Block known ad and tracker hosts",
+                checked = adBlockEnabled,
+                onCheckedChange = vm::setAdBlockEnabled
+            )
+            SettingSwitchRow(
+                title = "Popup blocking",
+                subtitle = "Block popups that were not opened by a tap",
+                checked = popupBlockingEnabled,
+                onCheckedChange = vm::setPopupBlockingEnabled
+            )
+            if (blockedCount > 0) {
+                Text(
+                    "Blocked on this tab: $blockedCount",
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.padding(vertical = 4.dp)
+                )
+            }
+            HorizontalDivider(Modifier.padding(vertical = 8.dp))
+            Text("Quick actions", style = MaterialTheme.typography.titleSmall)
+            BrowserSidebarAction.entries.forEach { action ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .combinedClickable {
+                            vm.setSidebarAction(action.id, action.id !in sidebarActions)
+                        }
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Checkbox(
+                        checked = action.id in sidebarActions,
+                        onCheckedChange = { checked ->
+                            vm.setSidebarAction(action.id, checked)
+                        }
+                    )
+                    Text(action.label)
+                }
+            }
+        }
+    }
 }
 
 @Composable
