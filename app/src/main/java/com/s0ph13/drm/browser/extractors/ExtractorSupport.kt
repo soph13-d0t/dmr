@@ -1,6 +1,9 @@
 package com.s0ph13.drm.browser.extractors
 
+import com.s0ph13.drm.ui.MediaItem
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import org.json.JSONArray
+import org.json.JSONObject
 
 internal object ExtractorSupport {
     private val MIME_BY_EXTENSION = mapOf(
