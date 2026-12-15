@@ -281,10 +281,14 @@ class BrowserTabs(initialUrl: String) {
     val active: BrowserTab
         get() = tabs.firstOrNull { it.id == activeId } ?: tabs.first()
 
-    fun newTab(url: String = BROWSER_HOME_URL, incognito: Boolean = false): BrowserTab {
+    fun newTab(
+        url: String = BROWSER_HOME_URL,
+        incognito: Boolean = false,
+        select: Boolean = true
+    ): BrowserTab {
         val tab = BrowserTab(nextId++, url, incognito)
         tabs.add(tab)
-        activeId = tab.id
+        if (select) activeId = tab.id
         return tab
     }
 
@@ -337,6 +341,7 @@ fun BrowserScreen(
     val adBlockEnabled by vm.adBlockEnabled.collectAsStateWithLifecycle()
     val adBlockLastUpdate by vm.adBlockLastUpdate.collectAsStateWithLifecycle()
     val popupBlockingEnabled by vm.popupBlockingEnabled.collectAsStateWithLifecycle()
+    val pasteGoBackground by vm.pasteGoBackground.collectAsStateWithLifecycle()
     val sidebarActions by vm.sidebarActions.collectAsStateWithLifecycle()
     val uaMode by vm.uaMode.collectAsStateWithLifecycle()
     val customUserAgent by vm.customUserAgent.collectAsStateWithLifecycle()
@@ -456,16 +461,21 @@ fun BrowserScreen(
         loadInActiveTab(url)
     }
 
-    fun newTab(raw: String = BROWSER_HOME_URL, incognito: Boolean = false) {
-        val url = normalizeUrl(raw) ?: return
+    fun newTab(
+        raw: String = BROWSER_HOME_URL,
+        incognito: Boolean = false,
+        select: Boolean = true
+    ): Boolean {
+        val url = normalizeUrl(raw) ?: return false
         val uri = Uri.parse(url)
         if (!isLoadableScheme(uri.scheme)) {
             openExternally(context, uri)
-            return
+            return false
         }
-        tabs.newTab(url, incognito)
+        tabs.newTab(url, incognito, select)
         showTabs = false
         showMedia = false
+        return true
     }
 
     fun selectTab(tab: BrowserTab) {
@@ -520,7 +530,10 @@ fun BrowserScreen(
         if (text.isNullOrBlank()) {
             Toast.makeText(context, "Clipboard is empty", Toast.LENGTH_SHORT).show()
         } else {
-            navigate(text)
+            val background = pasteGoBackground
+            if (newTab(text, select = !background) && background) {
+                Toast.makeText(context, "Opened in background", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
@@ -1658,6 +1671,7 @@ fun BrowserSettingsScreen(
 ) {
     val adBlockEnabled by vm.adBlockEnabled.collectAsStateWithLifecycle()
     val popupBlockingEnabled by vm.popupBlockingEnabled.collectAsStateWithLifecycle()
+    val pasteGoBackground by vm.pasteGoBackground.collectAsStateWithLifecycle()
     val sidebarActions by vm.sidebarActions.collectAsStateWithLifecycle()
 
     BackHandler(onBack = onBack)
@@ -1680,6 +1694,7 @@ fun BrowserSettingsScreen(
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp)
         ) {
+            SettingsSectionHeader("Privacy")
             SettingSwitchRow(
                 title = "Ad blocking",
                 subtitle = "Block known ad and tracker hosts",
@@ -1699,7 +1714,16 @@ fun BrowserSettingsScreen(
                     modifier = Modifier.padding(vertical = 4.dp)
                 )
             }
-            HorizontalDivider(Modifier.padding(vertical = 8.dp))
+
+            SettingsSectionHeader("Tabs")
+            SettingSwitchRow(
+                title = "Open paste-and-go tabs in background",
+                subtitle = "Paste and go opens a new tab without switching to it",
+                checked = pasteGoBackground,
+                onCheckedChange = vm::setPasteGoBackground
+            )
+
+            SettingsSectionHeader("Sidebar")
             Text("Quick actions", style = MaterialTheme.typography.titleSmall)
             BrowserSidebarAction.entries.forEach { action ->
                 Row(
@@ -1721,6 +1745,14 @@ fun BrowserSettingsScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SettingsSectionHeader(title: String) {
+    Column(Modifier.padding(top = 12.dp, bottom = 4.dp)) {
+        Text(title, style = MaterialTheme.typography.titleSmall)
+        HorizontalDivider(Modifier.padding(top = 4.dp))
     }
 }
 

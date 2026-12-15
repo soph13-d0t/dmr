@@ -94,6 +94,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val adBlockListUrl: StateFlow<String> get() = container.settings.adBlockListUrl
     val adBlockLastUpdate: StateFlow<Long> get() = container.settings.adBlockLastUpdate
     val popupBlockingEnabled: StateFlow<Boolean> get() = container.settings.popupBlockingEnabled
+    val pasteGoBackground: StateFlow<Boolean> get() = container.settings.pasteGoBackground
     val sidebarActions: StateFlow<Set<String>> get() = container.settings.sidebarActions
     val uaMode: StateFlow<UserAgentMode> get() = container.settings.uaMode
     val customUserAgent: StateFlow<String> get() = container.settings.customUserAgent
@@ -133,6 +134,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun setAdBlockListUrl(url: String) = container.settings.setAdBlockListUrl(url)
     fun setPopupBlockingEnabled(enabled: Boolean) =
         container.settings.setPopupBlockingEnabled(enabled)
+    fun setPasteGoBackground(enabled: Boolean) =
+        container.settings.setPasteGoBackground(enabled)
     fun setSidebarAction(id: String, enabled: Boolean) =
         container.settings.setSidebarAction(id, enabled)
     fun setUaMode(mode: UserAgentMode) = container.settings.setUaMode(mode)
