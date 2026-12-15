@@ -12,6 +12,7 @@ import com.s0ph13.drm.data.DownloadItem
 import com.s0ph13.drm.browser.AdBlockList
 import com.s0ph13.drm.data.HistoryEntry
 import com.s0ph13.drm.data.Status
+import com.s0ph13.drm.data.UserAgentMode
 import com.s0ph13.drm.data.UserScript
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.SharingStarted
@@ -90,6 +91,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val adBlockLastUpdate: StateFlow<Long> get() = container.settings.adBlockLastUpdate
     val popupBlockingEnabled: StateFlow<Boolean> get() = container.settings.popupBlockingEnabled
     val sidebarActions: StateFlow<Set<String>> get() = container.settings.sidebarActions
+    val uaMode: StateFlow<UserAgentMode> get() = container.settings.uaMode
+    val customUserAgent: StateFlow<String> get() = container.settings.customUserAgent
 
     val userScripts: StateFlow<List<UserScript>> = container.db.userScriptDao().observeAll()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -122,6 +125,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         container.settings.setPopupBlockingEnabled(enabled)
     fun setSidebarAction(id: String, enabled: Boolean) =
         container.settings.setSidebarAction(id, enabled)
+    fun setUaMode(mode: UserAgentMode) = container.settings.setUaMode(mode)
+    fun setCustomUserAgent(value: String) = container.settings.setCustomUserAgent(value)
     fun setSearchQuery(query: String) {
         _searchQuery.value = query
     }
