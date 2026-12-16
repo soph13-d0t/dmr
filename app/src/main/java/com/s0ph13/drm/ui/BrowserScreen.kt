@@ -1805,27 +1805,27 @@ private fun BrowserSidebar(
     ) {
         if (!visible) {
             Column(
-                modifier = Modifier.width(24.dp).fillMaxHeight(),
+                modifier = Modifier.width(20.dp).fillMaxHeight(),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                IconButton(onClick = onToggle, modifier = Modifier.size(24.dp)) {
+                IconButton(onClick = onToggle, modifier = Modifier.size(18.dp)) {
                     Icon(
                         Icons.AutoMirrored.Filled.KeyboardArrowLeft,
                         contentDescription = "Expand quick actions",
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(15.dp)
                     )
                 }
             }
         } else {
             Column(
-                modifier = Modifier.width(40.dp).fillMaxHeight(),
+                modifier = Modifier.width(32.dp).fillMaxHeight(),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                IconButton(onClick = onToggle, modifier = Modifier.size(36.dp)) {
+                IconButton(onClick = onToggle, modifier = Modifier.size(28.dp)) {
                     Icon(
                         Icons.AutoMirrored.Filled.KeyboardArrowRight,
                         contentDescription = "Collapse quick actions",
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(17.dp)
                     )
                 }
                 HorizontalDivider()
@@ -2017,12 +2017,12 @@ private fun SidebarButton(
     IconButton(
         onClick = onClick,
         enabled = enabled,
-        modifier = Modifier.size(36.dp)
+        modifier = Modifier.size(28.dp)
     ) {
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
-            modifier = Modifier.size(20.dp),
+            modifier = Modifier.size(17.dp),
             tint = if (active) MaterialTheme.colorScheme.primary else LocalContentColor.current
         )
     }
