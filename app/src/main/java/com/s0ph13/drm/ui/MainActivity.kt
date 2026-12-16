@@ -13,7 +13,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
-import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -47,7 +48,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val theme by vm.theme.collectAsStateWithLifecycle()
             val dark = theme.isDark()
-            val background = theme.colorScheme(isSystemInDarkTheme()).background.toArgb()
+            val background = theme.resolveColorScheme().background.toArgb()
             LaunchedEffect(dark, background) {
                 window.setBackgroundDrawable(ColorDrawable(background))
                 WindowCompat.getInsetsController(window, window.decorView).apply {
@@ -69,7 +70,12 @@ class MainActivity : ComponentActivity() {
     private fun applyWindowBackground(theme: AppTheme) {
         val night = resources.configuration.uiMode and
             Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
-        window.setBackgroundDrawable(ColorDrawable(theme.colorScheme(night).background.toArgb()))
+        val scheme = if (theme == AppTheme.DYNAMIC && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (night) dynamicDarkColorScheme(this) else dynamicLightColorScheme(this)
+        } else {
+            theme.colorScheme(night)
+        }
+        window.setBackgroundDrawable(ColorDrawable(scheme.background.toArgb()))
     }
 
     override fun onResume() {
