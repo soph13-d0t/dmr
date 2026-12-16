@@ -16,6 +16,7 @@ import android.os.StatFs
 import android.os.SystemClock
 import android.provider.DocumentsContract
 import android.provider.MediaStore
+import android.util.Log
 import android.webkit.MimeTypeMap
 import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
@@ -730,18 +731,24 @@ class DownloadEngine(
     }
 
     /**
-     * Downloads a fresh file through several HTTP range requests. Returns [SegmentResult.NotAttempted]
-     * when the server does not support ranges, so the caller can use the normal single-stream path.
+     * Downloads a file through several HTTP range requests, resuming from the `.partN` files
+     * left by a paused or interrupted run. Returns [SegmentResult.NotAttempted] when the
+     * server does not support ranges, so the caller can use the normal single-stream path.
      */
     private suspend fun maybeSegmentedDownload(
         id: Long,
         item: DownloadItem,
         file: File
     ): SegmentResult {
-        if (!settings.segmentedDownloads.value || !file.exists() || file.length() != 0L) {
+        if (!settings.segmentedDownloads.value) return SegmentResult.NotAttempted
+        val url = item.url.toHttpUrlOrNull() ?: return SegmentResult.NotAttempted
+        val existingTarget = segmentTargets(item, file).firstOrNull { hasSegmentState(it) }
+        if (existingTarget == null && (!file.exists() || file.length() != 0L)) {
             return SegmentResult.NotAttempted
         }
-        val url = item.url.toHttpUrlOrNull() ?: return SegmentResult.NotAttempted
+        // A previous attempt may have left parts but removed or renamed the placeholder.
+        if (existingTarget != null && !existingTarget.exists()) existingTarget.createNewFile()
+
         val headers = authHeaders(id, item, url)
         val probe = Request.Builder()
             .url(url)
@@ -753,23 +760,48 @@ class DownloadEngine(
                 CleartextRedirectInterceptor.Origin(url.scheme)
             )
             .build()
-        val response = try {
-            client.newCall(probe).execute()
-        } catch (e: IOException) {
+        val attempts = if (existingTarget != null) SEGMENT_PROBE_ATTEMPTS else 1
+        val response = probeSegmentedDownload(
+            probe,
+            attempts,
+            failOnTransient = existingTarget != null
+        ) ?: run {
+            if (existingTarget != null) {
+                Log.w(TAG, "Range probe failed for ${existingTarget.name}; keeping parts for a later resume")
+            }
             return SegmentResult.NotAttempted
         }
         response.use {
-            if (it.code != 206) return SegmentResult.NotAttempted
+            if (it.code != 206) {
+                if (existingTarget != null) {
+                    Log.w(TAG, "Server returned ${it.code} for a range probe; keeping parts for ${existingTarget.name}")
+                }
+                return SegmentResult.NotAttempted
+            }
             val total = it.header("Content-Range")
                 ?.substringAfter('/', "-1")
                 ?.toLongOrNull()
                 ?: return SegmentResult.NotAttempted
             if (total < MIN_SEGMENT_SIZE) return SegmentResult.NotAttempted
 
-            val (target, displayName) = applyFileName(id, item, file, it)
-            if (target.exists() && target.length() > 0) return SegmentResult.Fallback(target)
+            val (serverTarget, displayName) = if (existingTarget == null) {
+                applyFileName(id, item, file, it)
+            } else {
+                // Keep the name that owns the existing parts; renaming it would orphan them.
+                existingTarget to item.fileName
+            }
+            val target = existingTarget ?: serverTarget
+            if (existingTarget != null && target.absolutePath != file.absolutePath) {
+                dao.updateFileName(id, target.name, target.absolutePath)
+            }
+            if (existingTarget == null && target.exists() && target.length() > 0) {
+                return SegmentResult.Fallback(target)
+            }
             val etag = it.header("ETag")
             val lastModified = it.header("Last-Modified")
+            val validatorChanged =
+                (item.etag != null && etag != null && item.etag != etag) ||
+                    (item.lastModified != null && lastModified != null && item.lastModified != lastModified)
             dao.updateValidators(id, etag, lastModified)
             val validator = item.copy(etag = etag, lastModified = lastModified)
             it.body?.close()
@@ -778,34 +810,41 @@ class DownloadEngine(
             val connections = (item.segmentConnections ?: settings.segmentConnections.value)
                 .coerceIn(SEGMENT_CONNECTIONS_RANGE)
             val manifest = File(parent, "${target.name}.parts")
-            val ranges = readSegmentRanges(manifest, total) ?: run {
-                deleteSegmentFiles(target, manifest)
-                segmentRanges(
-                    total,
-                    initialSegmentCount(total, connections)
-                ).mapIndexed { index, range ->
-                    SegmentRange(index, range.first, range.last)
+            val ranges: List<SegmentRange> = when (val read = readSegmentManifest(manifest)) {
+                is SegmentManifestRead.Valid -> when {
+                    validatorChanged -> {
+                        discardSegmentParts(target, manifest, "server validators changed")
+                        null
+                    }
+                    read.total == total -> read.ranges
+                    else -> revalidateSegmentRanges(read.total, read.ranges, total, connections)
+                        ?: run {
+                            discardSegmentParts(target, manifest, "manifest total ${read.total} != $total")
+                            null
+                        }
                 }
+                is SegmentManifestRead.Invalid -> {
+                    discardSegmentParts(target, manifest, read.reason)
+                    null
+                }
+                SegmentManifestRead.Missing -> {
+                    if (hasSegmentState(target)) {
+                        discardSegmentParts(target, manifest, "parts without a manifest")
+                    }
+                    null
+                }
+            } ?: segmentRanges(
+                total,
+                initialSegmentCount(total, connections)
+            ).mapIndexed { index, range ->
+                SegmentRange(index, range.first, range.last)
             }
-            val plan = SegmentPlan(
-                ranges,
-                ranges.filter { range ->
-                    val part = partFile(target, range.index)
-                    part.exists() && part.length() > 0L
-                }.map { it.index }.toSet()
-            )
+
+            val resume = buildSegmentResume(target, ranges)
+            val plan = resume.plan
             saveSegmentRanges(manifest, total, plan.snapshot())
 
-            val done = AtomicLong(0)
-            plan.snapshot().forEach { range ->
-                val part = partFile(target, range.index)
-                val expected = range.size
-                val length = if (part.exists()) part.length() else 0L
-                when {
-                    length > expected -> part.delete()
-                    length > 0L -> done.addAndGet(length)
-                }
-            }
+            val done = AtomicLong(resume.doneBytes)
             dao.updateProgress(id, done.get(), total)
             val tracker = SpeedTracker(SystemClock.elapsedRealtime(), done.get())
             val progressJob = scope.launch {
@@ -1087,37 +1126,58 @@ class DownloadEngine(
         return minOf(connections * 2, byMinimum).coerceAtLeast(1)
     }
 
-    private fun partFile(target: File, index: Int): File =
-        File(target.parentFile, "${target.name}.part$index")
-
-    private fun readSegmentRanges(manifest: File, total: Long): List<SegmentRange>? {
-        if (!manifest.isFile) return null
-        val lines = runCatching { manifest.readLines() }.getOrNull() ?: return null
-        if (lines.firstOrNull()?.trim() != SEGMENT_MANIFEST_HEADER) return null
-        var manifestTotal = -1L
-        val ranges = mutableListOf<SegmentRange>()
-        lines.drop(1).forEach { line ->
-            val fields = line.trim().split(' ')
-            when (fields.firstOrNull()) {
-                "total" -> manifestTotal = fields.getOrNull(1)?.toLongOrNull() ?: return null
-                "range" -> {
-                    if (fields.size < 4) return null
-                    val index = fields[1].toIntOrNull() ?: return null
-                    val start = fields[2].toLongOrNull() ?: return null
-                    val end = fields[3].toLongOrNull() ?: return null
-                    if (index < 0 || start < 0 || end < start) return null
-                    ranges += SegmentRange(index, start, end)
-                }
-                "" -> Unit
-                else -> return null
-            }
+    private fun segmentTargets(item: DownloadItem, file: File): List<File> {
+        val parent = file.parentFile ?: return listOf(file)
+        return buildList {
+            add(file)
+            if (item.fileName != file.name) add(File(parent, item.fileName))
         }
-        if (manifestTotal != total || ranges.isEmpty()) return null
-        val sorted = ranges.sortedBy { it.start }
-        if (sorted.first().start != 0L || sorted.last().end != total - 1) return null
-        if (sorted.zipWithNext().any { it.first.end + 1 != it.second.start }) return null
-        if (sorted.map { it.index }.toSet().size != sorted.size) return null
-        return sorted
+    }
+
+    private fun hasSegmentState(target: File): Boolean {
+        val parent = target.parentFile ?: return false
+        val manifestName = "${target.name}.parts"
+        if (File(parent, manifestName).isFile) return true
+        val partPrefix = "${target.name}.part"
+        return parent.listFiles()?.any { file ->
+            file.isFile && file.name.startsWith(partPrefix) && file.name != manifestName
+        } == true
+    }
+
+    private suspend fun probeSegmentedDownload(
+        request: Request,
+        attempts: Int,
+        failOnTransient: Boolean
+    ): Response? {
+        var lastError: IOException? = null
+        var lastStatus: Int? = null
+        for (attempt in 0 until attempts) {
+            try {
+                val response = client.newCall(request).execute()
+                if (response.code == 206) return response
+                val code = response.code
+                response.close()
+                if (code == 200 || code == 416) return null
+                if (code !in 500..599 && code != 429) return null
+                lastStatus = code
+            } catch (e: IOException) {
+                lastError = e
+            }
+            if (attempt < attempts - 1) delay(SEGMENT_PROBE_BACKOFF_MS * (1L shl attempt))
+        }
+        if (failOnTransient) {
+            lastError?.let { throw it }
+            lastStatus?.let { throw IOException("Range probe failed with HTTP $it") }
+        }
+        if (lastError != null) {
+            Log.w(TAG, "Segment probe failed after $attempts attempt(s)", lastError)
+        }
+        return null
+    }
+
+    private fun discardSegmentParts(target: File, manifest: File, reason: String) {
+        Log.w(TAG, "Discarding segment parts for ${target.name}: $reason")
+        deleteSegmentFiles(target, manifest)
     }
 
     private fun saveSegmentRanges(manifest: File, total: Long, ranges: List<SegmentRange>) {
@@ -1151,78 +1211,102 @@ class DownloadEngine(
         var offset = if (resume && file.exists()) file.length() else 0L
         val initialUrl = item.url.toHttpUrlOrNull()
             ?: throw PermanentDownloadException("Invalid URL")
-        val request = Request.Builder()
-            .url(initialUrl)
-            .apply { authHeaders(id, item, initialUrl).forEach { (name, value) -> header(name, value) } }
-            .header("Accept-Encoding", "identity")
-            .tag(
-                CleartextRedirectInterceptor.Origin::class.java,
-                CleartextRedirectInterceptor.Origin(initialUrl.scheme)
-            )
-            .apply {
-                if (offset > 0) {
-                    header("Range", "bytes=$offset-")
-                    ifRangeValidator(item)?.let { header("If-Range", it) }
-                }
-            }
-            .build()
-
-        client.newCall(request).execute().use { response ->
-            if (response.code == 416) {
-                val total = response.header("Content-Range")
-                    ?.substringAfter('/')?.toLongOrNull()
-                if (total != null && total == offset) {
-                    finish(id, file, offset, item.fileName)
-                    return true
-                }
-                file.delete()
-                file.createNewFile()
-                throw PermanentDownloadException("Partial file no longer matches the server; restarting. Tap Retry.")
-            }
-            if (!response.isSuccessful) throw PermanentDownloadException("HTTP ${response.code}")
-
-            val append = response.code == 206
-            if (append && !validatorsMatch(item, response)) return false
-            if (!append) {
-                offset = 0 // fresh body (new download, Range ignored, or If-Range failed)
-                dao.updateValidators(id, response.header("ETag"), response.header("Last-Modified"))
-            }
-
-            val (target, displayName) = applyFileName(id, item, file, response)
-
-            val body = response.body ?: throw PermanentDownloadException("Empty response")
-            val length = body.contentLength()
-            val total = if (length >= 0) length + offset else -1L
-            var done = offset
-            dao.updateProgress(id, done, total)
-
-            val startedAt = SystemClock.elapsedRealtime()
-            val tracker = SpeedTracker(startedAt, done)
-            FileOutputStream(target, append).use { out ->
-                body.byteStream().use { input ->
-                    val buffer = ByteArray(BUFFER_SIZE)
-                    var lastReport = startedAt
-                    while (true) {
-                        currentCoroutineContext().ensureActive()
-                        val read = input.read(buffer)
-                        if (read == -1) break
-                        acquire(id, read)
-                        out.write(buffer, 0, read)
-                        done += read
-                        val now = SystemClock.elapsedRealtime()
-                        if (now - lastReport >= PROGRESS_INTERVAL_MS) {
-                            val bps = tracker.sample(now, done)
-                            _speeds.update { it + (id to bps) }
-                            dao.updateProgress(id, done, total)
-                            lastReport = now
-                        }
+        var useIfRange = offset > 0 && ifRangeValidator(item) != null
+        var retriedWithoutIfRange = false
+        while (true) {
+            val request = Request.Builder()
+                .url(initialUrl)
+                .apply { authHeaders(id, item, initialUrl).forEach { (name, value) -> header(name, value) } }
+                .header("Accept-Encoding", "identity")
+                .tag(
+                    CleartextRedirectInterceptor.Origin::class.java,
+                    CleartextRedirectInterceptor.Origin(initialUrl.scheme)
+                )
+                .apply {
+                    if (offset > 0) {
+                        header("Range", "bytes=$offset-")
+                        if (useIfRange) ifRangeValidator(item)?.let { header("If-Range", it) }
                     }
                 }
+                .build()
+
+            var retryWithoutIfRange = false
+            client.newCall(request).execute().use { response ->
+                if (response.code == 416) {
+                    val total = response.header("Content-Range")
+                        ?.substringAfter('/')?.toLongOrNull()
+                    if (total != null && total == offset) {
+                        finish(id, file, offset, item.fileName)
+                        return true
+                    }
+                    file.delete()
+                    file.createNewFile()
+                    throw PermanentDownloadException("Partial file no longer matches the server; restarting. Tap Retry.")
+                }
+                if (!response.isSuccessful) throw PermanentDownloadException("HTTP ${response.code}")
+
+                val append = response.code == 206
+                if (!append && offset > 0) {
+                    if (useIfRange && !retriedWithoutIfRange) {
+                        // If-Range can force a full response even when the server would accept Range.
+                        if (!validatorsMatch(item, response)) return false
+                        useIfRange = false
+                        retriedWithoutIfRange = true
+                        retryWithoutIfRange = true
+                    } else {
+                        // Range was ignored; don't wipe progress just because the body is full.
+                        throw IOException("Server ignored the resume range; partial progress was kept. Tap Retry.")
+                    }
+                } else {
+                    if (append && !validatorsMatch(item, response)) return false
+                    if (!append) {
+                        offset = 0 // fresh body (new download or Range not requested)
+                        dao.updateValidators(id, response.header("ETag"), response.header("Last-Modified"))
+                    }
+
+                    val (target, displayName) = if (hasSegmentState(file)) {
+                        // Keep the name the parts belong to; renaming would orphan a later resume.
+                        file to item.fileName
+                    } else {
+                        applyFileName(id, item, file, response)
+                    }
+
+                    val body = response.body ?: throw PermanentDownloadException("Empty response")
+                    val length = body.contentLength()
+                    val total = if (length >= 0) length + offset else -1L
+                    var done = offset
+                    dao.updateProgress(id, done, total)
+
+                    val startedAt = SystemClock.elapsedRealtime()
+                    val tracker = SpeedTracker(startedAt, done)
+                    FileOutputStream(target, append).use { out ->
+                        body.byteStream().use { input ->
+                            val buffer = ByteArray(BUFFER_SIZE)
+                            var lastReport = startedAt
+                            while (true) {
+                                currentCoroutineContext().ensureActive()
+                                val read = input.read(buffer)
+                                if (read == -1) break
+                                acquire(id, read)
+                                out.write(buffer, 0, read)
+                                done += read
+                                val now = SystemClock.elapsedRealtime()
+                                if (now - lastReport >= PROGRESS_INTERVAL_MS) {
+                                    val bps = tracker.sample(now, done)
+                                    _speeds.update { it + (id to bps) }
+                                    dao.updateProgress(id, done, total)
+                                    lastReport = now
+                                }
+                            }
+                        }
+                    }
+                    if (total > 0 && done != total) throw IOException("Incomplete download")
+                    finish(id, target, done, displayName)
+                    return true
+                }
             }
-            if (total > 0 && done != total) throw IOException("Incomplete download")
-            finish(id, target, done, displayName)
+            if (!retryWithoutIfRange) return true
         }
-        return true
     }
 
     /**
@@ -1411,7 +1495,122 @@ class DownloadEngine(
         const val BUFFER_SIZE = 64 * 1024
         const val PROGRESS_INTERVAL_MS = 500L
         const val MIN_SEGMENT_SIZE = 1_048_576L
+        const val SEGMENT_PROBE_ATTEMPTS = 3
+        const val SEGMENT_PROBE_BACKOFF_MS = 250L
+        const val TAG = "DownloadEngine"
     }
+}
+
+/** Parsed `.parts` manifest. [Invalid] and [Missing] let the caller decide whether to keep parts. */
+internal sealed class SegmentManifestRead {
+    data class Valid(val total: Long, val ranges: List<SegmentRange>) : SegmentManifestRead()
+    data class Invalid(val reason: String) : SegmentManifestRead()
+    object Missing : SegmentManifestRead()
+}
+
+internal fun readSegmentManifest(manifest: File): SegmentManifestRead {
+    if (!manifest.isFile) return SegmentManifestRead.Missing
+    val lines = runCatching { manifest.readLines() }.getOrNull()
+        ?: return SegmentManifestRead.Invalid("unreadable manifest")
+    if (lines.firstOrNull()?.trim() != SEGMENT_MANIFEST_HEADER) {
+        return SegmentManifestRead.Invalid("unknown manifest header")
+    }
+    var manifestTotal = -1L
+    val ranges = mutableListOf<SegmentRange>()
+    lines.drop(1).forEach { line ->
+        val fields = line.trim().split(' ')
+        when (fields.firstOrNull()) {
+            "total" -> {
+                val value = fields.getOrNull(1)?.toLongOrNull()
+                if (value == null || value <= 0) {
+                    return SegmentManifestRead.Invalid("invalid total")
+                }
+                manifestTotal = value
+            }
+            "range" -> {
+                if (fields.size < 4) return SegmentManifestRead.Invalid("invalid range line")
+                val index = fields[1].toIntOrNull()
+                val start = fields[2].toLongOrNull()
+                val end = fields[3].toLongOrNull()
+                if (index == null || start == null || end == null ||
+                    index < 0 || start < 0 || end < start
+                ) {
+                    return SegmentManifestRead.Invalid("invalid range values")
+                }
+                ranges += SegmentRange(index, start, end)
+            }
+            "" -> Unit
+            else -> return SegmentManifestRead.Invalid("unknown manifest field")
+        }
+    }
+    if (manifestTotal <= 0) return SegmentManifestRead.Invalid("missing total")
+    if (ranges.isEmpty()) return SegmentManifestRead.Invalid("no ranges")
+    val sorted = ranges.sortedBy { it.start }
+    if (sorted.first().start != 0L) return SegmentManifestRead.Invalid("ranges do not start at 0")
+    if (sorted.zipWithNext().any { it.first.end + 1 != it.second.start }) {
+        return SegmentManifestRead.Invalid("ranges have gaps")
+    }
+    if (sorted.last().end != manifestTotal - 1) {
+        return SegmentManifestRead.Invalid("ranges do not cover the manifest total")
+    }
+    if (sorted.map { it.index }.toSet().size != sorted.size) {
+        return SegmentManifestRead.Invalid("duplicate range indices")
+    }
+    return SegmentManifestRead.Valid(manifestTotal, sorted)
+}
+
+/**
+ * Reuses a manifest whose total no longer matches the server's as a prefix of the new file.
+ * Returns null when the parts cannot be validated against [total].
+ */
+internal fun revalidateSegmentRanges(
+    manifestTotal: Long,
+    ranges: List<SegmentRange>,
+    total: Long,
+    connections: Int
+): List<SegmentRange>? {
+    if (manifestTotal >= total) return null
+    val nextIndex = (ranges.maxOfOrNull { it.index } ?: -1) + 1
+    val remaining = total - manifestTotal
+    val count = if (remaining < connections) remaining.toInt().coerceAtLeast(1) else connections
+    val appended = segmentRanges(remaining, count)
+        .mapIndexed { offset, range ->
+            SegmentRange(nextIndex + offset, manifestTotal + range.first, manifestTotal + range.last)
+        }
+    return ranges + appended
+}
+
+internal fun partFile(target: File, index: Int): File =
+    File(target.parentFile, "${target.name}.part$index")
+
+internal data class SegmentResume(
+    val plan: SegmentPlan,
+    val doneBytes: Long,
+    val completed: Set<Int>
+)
+
+/** Rebuilds the work plan from the `.partN` files left by a paused or interrupted run. */
+internal fun buildSegmentResume(target: File, ranges: List<SegmentRange>): SegmentResume {
+    val completed = mutableSetOf<Int>()
+    var doneBytes = 0L
+    ranges.forEach { range ->
+        val part = partFile(target, range.index)
+        val expected = range.size
+        val length = if (part.exists()) part.length() else 0L
+        when {
+            length > expected -> part.delete()
+            length == expected -> {
+                completed += range.index
+                doneBytes += length
+            }
+            length > 0L -> doneBytes += length
+        }
+    }
+    val started = ranges.filter { range ->
+        val part = partFile(target, range.index)
+        part.exists() && part.length() > 0L
+    }.map { it.index }.toSet()
+    return SegmentResume(SegmentPlan(ranges, started, completed), doneBytes, completed)
 }
 
 /** Splits [total] bytes into contiguous, non-overlapping ranges that cover the whole file. */
@@ -1433,11 +1632,12 @@ internal data class SegmentRange(val index: Int, val start: Long, val end: Long)
 /** Thread-safe work queue for segmented downloads. Ranges can be claimed and split dynamically. */
 internal class SegmentPlan(
     ranges: List<SegmentRange>,
-    startedIndices: Set<Int> = emptySet()
+    startedIndices: Set<Int> = emptySet(),
+    completedIndices: Set<Int> = emptySet()
 ) {
     private val mutex = Mutex()
     private val all = ranges.associateBy { it.index }.toMutableMap()
-    private val remaining = ranges.toMutableList()
+    private val remaining = ranges.filterNot { it.index in completedIndices }.toMutableList()
     private val started = startedIndices.toMutableSet()
     private var nextIndex = (ranges.maxOfOrNull { it.index } ?: -1) + 1
 
