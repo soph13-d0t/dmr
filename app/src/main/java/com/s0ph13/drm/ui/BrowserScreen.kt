@@ -303,7 +303,7 @@ class BrowserTabs(initialUrl: String) {
 }
 
 /**
- * 1DM-style in-app browser: multiple tabs, media sniffing, long-press link actions,
+ * In-app browser: multiple tabs, media sniffing, long-press link actions,
  * bookmarks/history, find-in-page and desktop mode. Downloads are handed to [onDownload]
  * so the existing insecure-HTTP confirmation still applies.
  */
