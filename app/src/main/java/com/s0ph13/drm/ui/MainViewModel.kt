@@ -14,13 +14,17 @@ import com.s0ph13.drm.browser.AdBlockList
 import com.s0ph13.drm.data.HistoryEntry
 import com.s0ph13.drm.data.SiteCredential
 import com.s0ph13.drm.data.Status
+import com.s0ph13.drm.data.decrypted
+import com.s0ph13.drm.data.encrypted
 import com.s0ph13.drm.data.UserAgentMode
 import com.s0ph13.drm.data.UserScript
+import com.s0ph13.drm.download.originKey
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -104,6 +108,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     val siteCredentials: StateFlow<List<SiteCredential>> =
         container.db.siteCredentialDao().observeAll()
+            .map { credentials -> credentials.map { it.decrypted(container.secretCipher) } }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val bookmarks: StateFlow<List<Bookmark>> = container.db.bookmarkDao().observeAll()
@@ -179,11 +184,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         password: String? = null
     ) {
         viewModelScope.launch {
-            val host = url.trim().toHttpUrlOrNull()?.host
+            val origin = url.trim().toHttpUrlOrNull()
+                ?.takeIf { it.scheme.equals("https", ignoreCase = true) }
+                ?.originKey()
             val user = username?.trim().orEmpty()
-            if (host != null && (user.isNotEmpty() || !password.isNullOrEmpty())) {
+            if (origin != null && (user.isNotEmpty() || !password.isNullOrEmpty())) {
                 container.db.siteCredentialDao().upsert(
-                    SiteCredential(host.lowercase(), user, password.orEmpty())
+                    SiteCredential(origin, user, password.orEmpty())
+                        .encrypted(container.secretCipher)
                 )
             }
             engine.enqueue(
@@ -263,18 +271,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { container.db.userScriptDao().deleteById(id) }
     }
 
-    fun saveSiteCredential(originalHost: String?, credential: SiteCredential) {
+    fun saveSiteCredential(originalOrigin: String?, credential: SiteCredential) {
         viewModelScope.launch {
             container.db.withTransaction {
                 val dao = container.db.siteCredentialDao()
-                if (originalHost != null && originalHost != credential.host) dao.delete(originalHost)
-                dao.upsert(credential)
+                val stored = credential.encrypted(container.secretCipher)
+                if (originalOrigin != null && originalOrigin != stored.origin) {
+                    dao.delete(originalOrigin)
+                }
+                dao.upsert(stored)
             }
         }
     }
 
-    fun deleteSiteCredential(host: String) {
-        viewModelScope.launch { container.db.siteCredentialDao().delete(host) }
+    fun deleteSiteCredential(origin: String) {
+        viewModelScope.launch { container.db.siteCredentialDao().delete(origin) }
     }
 
     fun updateLimits(id: Long, speedLimitBps: Long?, segmentConnections: Int?) {

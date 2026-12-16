@@ -2,6 +2,7 @@ package com.s0ph13.drm.download.dash
 
 import com.s0ph13.drm.download.CleartextRedirectInterceptor
 import com.s0ph13.drm.download.RateLimiter
+import com.s0ph13.drm.download.withCredentialsFor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -30,7 +31,7 @@ class DashDownloader(
     private val headers: Map<String, String>,
     private val maxConcurrent: Int = 6,
     private val itemRateLimiter: RateLimiter? = null,
-    private val authByHost: Map<String, String> = emptyMap()
+    private val authByOrigin: Map<String, String> = emptyMap()
 ) {
     suspend fun download(
         manifestUrl: HttpUrl,
@@ -171,9 +172,8 @@ class DashDownloader(
         Request.Builder()
             .url(url)
             .apply {
-                headers.forEach { (name, value) -> header(name, value) }
-                if (headers.keys.none { it.equals("Authorization", ignoreCase = true) }) {
-                    authByHost[url.host.lowercase()]?.let { header("Authorization", it) }
+                headers.withCredentialsFor(url, authByOrigin).forEach { (name, value) ->
+                    header(name, value)
                 }
                 header("Accept-Encoding", "identity")
                 if (range != null) header("Range", "bytes=${range.first}-${range.last}")

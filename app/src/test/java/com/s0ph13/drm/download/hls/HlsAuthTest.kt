@@ -1,6 +1,7 @@
 package com.s0ph13.drm.download.hls
 
 import com.s0ph13.drm.download.RateLimiter
+import com.s0ph13.drm.download.originKey
 import java.io.File
 import okhttp3.Credentials
 import okhttp3.OkHttpClient
@@ -8,6 +9,8 @@ import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
+import okhttp3.tls.HandshakeCertificates
+import okhttp3.tls.HeldCertificate
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Before
@@ -21,11 +24,19 @@ class HlsAuthTest {
     val temp = TemporaryFolder()
 
     private lateinit var server: MockWebServer
+    private lateinit var client: OkHttpClient
     private lateinit var partDir: File
 
     @Before
     fun setUp() {
+        val heldCertificate = HeldCertificate.Builder()
+            .addSubjectAlternativeName("localhost")
+            .build()
+        val serverCertificates = HandshakeCertificates.Builder()
+            .heldCertificate(heldCertificate)
+            .build()
         server = MockWebServer()
+        server.useHttps(serverCertificates.sslSocketFactory(), false)
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse =
                 when (request.path) {
@@ -45,6 +56,15 @@ class HlsAuthTest {
                 }
         }
         server.start()
+        val clientCertificates = HandshakeCertificates.Builder()
+            .addTrustedCertificate(heldCertificate.certificate)
+            .build()
+        client = OkHttpClient.Builder()
+            .sslSocketFactory(
+                clientCertificates.sslSocketFactory(),
+                clientCertificates.trustManager
+            )
+            .build()
         partDir = temp.newFolder("parts")
     }
 
@@ -54,15 +74,15 @@ class HlsAuthTest {
     }
 
     @Test
-    fun `playlist and segment requests use the host credential`() {
-        val host = server.url("/video/index.m3u8").host
+    fun `playlist and segment requests use the origin credential`() {
+        val url = server.url("/video/index.m3u8")
         val expected = Credentials.basic("user", "pass")
         HlsDownloader(
-            OkHttpClient(),
+            client,
             RateLimiter(),
             emptyMap(),
-            authByHost = mapOf(host to expected)
-        ).runBlockingDownload(server.url("/video/index.m3u8"))
+            authByOrigin = mapOf(url.originKey() to expected)
+        ).runBlockingDownload(url)
 
         repeat(3) {
             assertEquals(expected, server.takeRequest().getHeader("Authorization"))

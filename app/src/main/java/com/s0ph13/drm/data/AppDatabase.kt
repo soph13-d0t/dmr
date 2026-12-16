@@ -13,7 +13,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         UserScript::class,
         SiteCredential::class
     ],
-    version = 9,
+    version = 10,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -103,5 +103,25 @@ internal val MIGRATION_8_9_SQL = listOf(
 val MIGRATION_8_9 = object : Migration(8, 9) {
     override fun migrate(db: SupportSQLiteDatabase) {
         MIGRATION_8_9_SQL.forEach(db::execSQL)
+    }
+}
+
+internal val MIGRATION_9_10_SQL = listOf(
+    "CREATE TABLE IF NOT EXISTS `site_credentials_new` (" +
+        "`origin` TEXT NOT NULL, " +
+        "`username` TEXT NOT NULL, " +
+        "`password` TEXT NOT NULL, " +
+        "PRIMARY KEY(`origin`))",
+    "INSERT OR REPLACE INTO `site_credentials_new` (`origin`, `username`, `password`) " +
+        "SELECT CASE WHEN instr(`host`, '://') > 0 THEN `host` " +
+        "ELSE 'https://' || lower(`host`) || ':443' END, `username`, `password` " +
+        "FROM `site_credentials`",
+    "DROP TABLE `site_credentials`",
+    "ALTER TABLE `site_credentials_new` RENAME TO `site_credentials`"
+)
+
+val MIGRATION_9_10 = object : Migration(9, 10) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        MIGRATION_9_10_SQL.forEach(db::execSQL)
     }
 }

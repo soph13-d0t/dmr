@@ -23,8 +23,10 @@ import com.s0ph13.drm.data.AppSettings
 import com.s0ph13.drm.data.DownloadDao
 import com.s0ph13.drm.data.DownloadItem
 import com.s0ph13.drm.data.SEGMENT_CONNECTIONS_RANGE
+import com.s0ph13.drm.data.SecretCipher
 import com.s0ph13.drm.data.SiteCredentialDao
 import com.s0ph13.drm.data.Status
+import com.s0ph13.drm.data.decrypted
 import com.s0ph13.drm.data.encodeHeaders
 import com.s0ph13.drm.data.hasWriteAccess
 import com.s0ph13.drm.data.headers
@@ -76,7 +78,8 @@ class DownloadEngine(
     private val context: Context,
     private val dao: DownloadDao,
     private val credentialDao: SiteCredentialDao,
-    private val settings: AppSettings
+    private val settings: AppSettings,
+    private val secretCipher: SecretCipher
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val jobs = ConcurrentHashMap<Long, Job>()
@@ -88,7 +91,7 @@ class DownloadEngine(
     private val nameLock = Any()
     private val rateLimiter = RateLimiter()
     private val itemRateLimiters = ConcurrentHashMap<Long, RateLimiter>()
-    private val downloadAuth = ConcurrentHashMap<Long, Map<String, String>>()
+    private val downloadAuthByOrigin = ConcurrentHashMap<Long, Map<String, String>>()
     private val scheduler = DownloadScheduler(context)
     private var monitoring = false
 
@@ -295,7 +298,7 @@ class DownloadEngine(
                 fileName = file.name,
                 filePath = file.absolutePath,
                 nameLocked = explicitName != null,
-                headersJson = encodeHeaders(headers),
+                headersJson = encodeHeaders(headers, secretCipher),
                 contentType = contentType,
                 scheduledAt = scheduled,
                 status = if (scheduled != null) Status.SCHEDULED else Status.QUEUED,
@@ -481,11 +484,17 @@ class DownloadEngine(
         id: Long,
         item: DownloadItem,
         url: okhttp3.HttpUrl
+    ): Map<String, String> =
+        item.headers(secretCipher).withCredentialsFor(url, downloadAuthByOrigin[id].orEmpty())
+
+    private fun authByOriginFor(
+        id: Long,
+        item: DownloadItem,
+        url: okhttp3.HttpUrl
     ): Map<String, String> {
-        val headers = item.headers()
-        if (headers.keys.any { it.equals("Authorization", ignoreCase = true) }) return headers
-        val auth = downloadAuth[id]?.get(url.host.lowercase()) ?: return headers
-        return headers + ("Authorization" to auth)
+        val result = downloadAuthByOrigin[id].orEmpty().toMutableMap()
+        item.headers(secretCipher).authorizationValue()?.let { result[url.originKey()] = it }
+        return result
     }
 
     private suspend fun acquire(id: Long, bytes: Int) {
@@ -497,9 +506,11 @@ class DownloadEngine(
         currentCoroutineContext().ensureActive()
         val item = dao.get(id) ?: return
         val file = File(item.filePath)
-        downloadAuth[id] = runCatching { credentialDao.findAll() }
-            .getOrDefault(emptyList())
-            .associate { it.host.lowercase() to it.basicAuthHeader() }
+        downloadAuthByOrigin[id] = runCatching {
+            credentialDao.findAll()
+                .map { it.decrypted(secretCipher) }
+                .associate { it.origin to it.basicAuthHeader() }
+        }.getOrDefault(emptyMap())
         val itemLimiter = item.speedLimitBps?.let { limit ->
             RateLimiter().apply { setRate(limit) }
         }
@@ -547,7 +558,7 @@ class DownloadEngine(
             dao.fail(id, e.message ?: e.javaClass.simpleName, retryOnReconnect = false)
         } finally {
             itemRateLimiters.remove(id)
-            downloadAuth.remove(id)
+            downloadAuthByOrigin.remove(id)
             _speeds.update { it - id }
         }
     }
@@ -578,9 +589,9 @@ class DownloadEngine(
             val result = HlsDownloader(
                 client,
                 rateLimiter,
-                item.headers(),
+                item.headers(secretCipher).withoutSensitiveHeaders(),
                 itemRateLimiters[id],
-                downloadAuth[id].orEmpty()
+                authByOriginFor(id, item, url)
             )
                 .download(url, partDir) { delta -> done.addAndGet(delta) }
 
@@ -648,11 +659,11 @@ class DownloadEngine(
             val result = DashDownloader(
                 client,
                 rateLimiter,
-                item.headers(),
+                item.headers(secretCipher).withoutSensitiveHeaders(),
                 (item.segmentConnections ?: settings.segmentConnections.value)
                     .coerceIn(SEGMENT_CONNECTIONS_RANGE),
                 itemRateLimiters[id],
-                downloadAuth[id].orEmpty()
+                authByOriginFor(id, item, url)
             ).download(url, partDir) { delta -> done.addAndGet(delta) }
             if (result.videoParts.isEmpty()) throw IOException("DASH output is empty")
 

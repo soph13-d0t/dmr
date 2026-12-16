@@ -145,6 +145,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONArray
 import org.json.JSONTokener
 import java.io.ByteArrayInputStream
@@ -2491,7 +2492,9 @@ private fun mediaName(url: String): String {
 /** Opens a non-web scheme (intent, mailto, tel, ...) and returns a browser fallback URL if any. */
 private fun openExternally(context: Context, uri: Uri): String? {
     val intent = if (uri.scheme.equals("intent", ignoreCase = true)) {
-        runCatching { Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME) }.getOrNull()
+        runCatching { Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME) }
+            .getOrNull()
+            ?.sanitizedForBrowser()
     } else {
         Intent(Intent.ACTION_VIEW, uri)
     }
@@ -2500,12 +2503,25 @@ private fun openExternally(context: Context, uri: Uri): String? {
         return null
     }
     if (runCatching { context.startActivity(intent) }.isSuccess) return null
-    val fallback = intent.getStringExtra("browser_fallback_url")
+    val fallback = safeBrowserFallback(intent.getStringExtra("browser_fallback_url"))
     if (fallback == null) {
         Toast.makeText(context, "No app can open this link", Toast.LENGTH_SHORT).show()
     }
     return fallback
 }
+
+/** Drops fields that let a web page target an explicit component or smuggle flags. */
+private fun Intent.sanitizedForBrowser(): Intent = apply {
+    component = null
+    selector = null
+    setPackage(null)
+    flags = 0
+    clipData = null
+}
+
+/** Only http(s) fallbacks may be loaded back into the WebView. */
+internal fun safeBrowserFallback(url: String?): String? =
+    url?.trim()?.takeIf { it.isNotEmpty() }?.toHttpUrlOrNull()?.toString()
 
 private fun openInAnotherApp(context: Context, url: String) {
     val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))

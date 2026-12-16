@@ -426,6 +426,8 @@ private fun AddDialog(
     val insecure = url.trim().toHttpUrlOrNull()?.scheme == "http"
     val parsedSpeed = if (speedText.isBlank()) null else parseSpeedLimit(speedText)
     val speedValid = speedText.isBlank() || parsedSpeed != null
+    val credentialsProvided = username.isNotBlank() || password.isNotEmpty()
+    val credentialsBlocked = insecure && credentialsProvided
 
     fun submit() {
         onConfirm(
@@ -505,7 +507,7 @@ private fun AddDialog(
                         steps = SEGMENT_CONNECTIONS_RANGE.last - SEGMENT_CONNECTIONS_RANGE.first - 1
                     )
                 }
-                Text("Site login (optional)", style = MaterialTheme.typography.titleSmall)
+                Text("Site login (HTTPS only)", style = MaterialTheme.typography.titleSmall)
                 OutlinedTextField(
                     value = username,
                     onValueChange = { username = it },
@@ -518,7 +520,13 @@ private fun AddDialog(
                     label = { Text("Password") },
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password)
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    isError = credentialsBlocked,
+                    supportingText = if (credentialsBlocked) {
+                        { Text("Site login is only sent over HTTPS.") }
+                    } else {
+                        null
+                    }
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     TextButton(
@@ -543,7 +551,7 @@ private fun AddDialog(
                 onClick = {
                     if (insecure) showHttpWarning = true else submit()
                 },
-                enabled = valid && speedValid
+                enabled = valid && speedValid && !credentialsBlocked
             ) {
                 Text("Download")
             }

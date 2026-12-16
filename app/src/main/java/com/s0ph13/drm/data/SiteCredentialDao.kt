@@ -7,17 +7,17 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface SiteCredentialDao {
-    @Query("SELECT * FROM site_credentials ORDER BY host")
+    @Query("SELECT * FROM site_credentials ORDER BY origin")
     fun observeAll(): Flow<List<SiteCredential>>
 
     @Upsert
     suspend fun upsert(credential: SiteCredential)
 
-    @Query("DELETE FROM site_credentials WHERE host = :host")
-    suspend fun delete(host: String)
+    @Query("DELETE FROM site_credentials WHERE origin = :origin")
+    suspend fun delete(origin: String)
 
-    @Query("SELECT * FROM site_credentials WHERE host = :host LIMIT 1")
-    suspend fun findByHost(host: String): SiteCredential?
+    @Query("SELECT * FROM site_credentials WHERE origin = :origin LIMIT 1")
+    suspend fun findByOrigin(origin: String): SiteCredential?
 
     @Query("SELECT * FROM site_credentials")
     suspend fun findAll(): List<SiteCredential>

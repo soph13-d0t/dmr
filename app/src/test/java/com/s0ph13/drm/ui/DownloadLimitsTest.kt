@@ -20,12 +20,4 @@ class DownloadLimitsTest {
         assertNull(parseSpeedLimit("fast"))
         assertNull(parseSpeedLimit("MB/s"))
     }
-
-    @Test
-    fun `credential hosts are normalized`() {
-        assertEquals("example.com", normalizeCredentialHost("https://Example.com/path"))
-        assertEquals("example.com", normalizeCredentialHost("example.com"))
-        assertNull(normalizeCredentialHost(""))
-        assertNull(normalizeCredentialHost("not a host"))
-    }
 }
