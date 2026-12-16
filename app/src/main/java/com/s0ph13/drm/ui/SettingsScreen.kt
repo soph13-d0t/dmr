@@ -1,6 +1,7 @@
 package com.s0ph13.drm.ui
 
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -112,6 +113,7 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
         ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) "Downloads (default)"
         else "App storage (default)"
 
+    BackHandler(onBack = onBack)
     Scaffold(
         topBar = {
             TopAppBar(
