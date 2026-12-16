@@ -49,6 +49,9 @@ interface DownloadDao {
     @Query("UPDATE downloads SET fileName = :name, filePath = :path WHERE id = :id")
     suspend fun updateFileName(id: Long, name: String, path: String)
 
+    @Query("UPDATE downloads SET headersJson = :json WHERE id = :id")
+    suspend fun updateHeadersJson(id: Long, json: String?)
+
     @Query("UPDATE downloads SET status = :status, error = :error WHERE id = :id")
     suspend fun updateStatus(id: Long, status: Status, error: String?)
 

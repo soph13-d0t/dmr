@@ -2,6 +2,7 @@ package com.s0ph13.drm.download.hls
 
 import com.s0ph13.drm.download.CleartextRedirectInterceptor
 import com.s0ph13.drm.download.RateLimiter
+import com.s0ph13.drm.download.withCredentialsFor
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import okhttp3.HttpUrl
@@ -23,7 +24,7 @@ class HlsDownloader(
     private val rateLimiter: RateLimiter,
     private val headers: Map<String, String>,
     private val itemRateLimiter: RateLimiter? = null,
-    private val authByHost: Map<String, String> = emptyMap()
+    private val authByOrigin: Map<String, String> = emptyMap()
 ) {
     suspend fun download(
         playlistUrl: HttpUrl,
@@ -159,9 +160,8 @@ class HlsDownloader(
         Request.Builder()
             .url(url)
             .apply {
-                headers.forEach { (name, value) -> header(name, value) }
-                if (headers.keys.none { it.equals("Authorization", ignoreCase = true) }) {
-                    authByHost[url.host.lowercase()]?.let { header("Authorization", it) }
+                headers.withCredentialsFor(url, authByOrigin).forEach { (name, value) ->
+                    header(name, value)
                 }
                 if (range != null) {
                     header("Range", "bytes=${range.first}-${range.last}")

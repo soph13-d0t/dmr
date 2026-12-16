@@ -62,6 +62,7 @@ import com.s0ph13.drm.data.PARALLEL_DOWNLOADS_RANGE
 import com.s0ph13.drm.data.SiteCredential
 import com.s0ph13.drm.data.SEGMENT_CONNECTIONS_RANGE
 import com.s0ph13.drm.data.describeFolder
+import com.s0ph13.drm.download.originKey
 import kotlinx.coroutines.launch
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.text.DateFormat
@@ -286,7 +287,7 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
                 Column(Modifier.weight(1f)) {
                     Text("Site logins", style = MaterialTheme.typography.titleSmall)
                     Text(
-                        "HTTP Basic credentials used when a download host asks for a login.",
+                        "HTTPS Basic credentials used when a download origin asks for a login.",
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
@@ -305,7 +306,7 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
                 siteCredentials.forEach { credential ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text(credential.host, style = MaterialTheme.typography.bodyLarge)
+                            Text(credential.origin, style = MaterialTheme.typography.bodyLarge)
                             Text(credential.username, style = MaterialTheme.typography.bodySmall)
                         }
                         TextButton(
@@ -387,7 +388,7 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
             initial = editingCredential,
             onDismiss = { credentialDialogOpen = false },
             onSave = { credential ->
-                vm.saveSiteCredential(editingCredential?.host, credential)
+                vm.saveSiteCredential(editingCredential?.origin, credential)
                 credentialDialogOpen = false
             }
         )
@@ -397,11 +398,11 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
         AlertDialog(
             onDismissRequest = { deletingCredential = null },
             title = { Text("Delete login?") },
-            text = { Text("Remove the saved login for ${credential.host}?") },
+            text = { Text("Remove the saved login for ${credential.origin}?") },
             confirmButton = {
                 TextButton(
                     onClick = {
-                        vm.deleteSiteCredential(credential.host)
+                        vm.deleteSiteCredential(credential.origin)
                         deletingCredential = null
                     }
                 ) {
@@ -466,11 +467,11 @@ private fun SiteCredentialDialog(
     onDismiss: () -> Unit,
     onSave: (SiteCredential) -> Unit
 ) {
-    var host by remember(initial?.host) { mutableStateOf(initial?.host.orEmpty()) }
-    var username by remember(initial?.host) { mutableStateOf(initial?.username.orEmpty()) }
-    var password by remember(initial?.host) { mutableStateOf(initial?.password.orEmpty()) }
-    val normalizedHost = normalizeCredentialHost(host)
-    val valid = normalizedHost != null && username.isNotBlank()
+    var origin by remember(initial?.origin) { mutableStateOf(initial?.origin.orEmpty()) }
+    var username by remember(initial?.origin) { mutableStateOf(initial?.username.orEmpty()) }
+    var password by remember(initial?.origin) { mutableStateOf(initial?.password.orEmpty()) }
+    val normalizedOrigin = normalizeCredentialOrigin(origin)
+    val valid = normalizedOrigin != null && username.isNotBlank()
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -478,12 +479,12 @@ private fun SiteCredentialDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
-                    value = host,
-                    onValueChange = { host = it },
-                    label = { Text("Host") },
-                    supportingText = { Text("For example example.com or https://example.com") },
+                    value = origin,
+                    onValueChange = { origin = it },
+                    label = { Text("HTTPS origin") },
+                    supportingText = { Text("For example https://example.com") },
                     singleLine = true,
-                    isError = host.isNotBlank() && normalizedHost == null
+                    isError = origin.isNotBlank() && normalizedOrigin == null
                 )
                 OutlinedTextField(
                     value = username,
@@ -508,7 +509,7 @@ private fun SiteCredentialDialog(
                 onClick = {
                     onSave(
                         SiteCredential(
-                            host = requireNotNull(normalizedHost),
+                            origin = requireNotNull(normalizedOrigin),
                             username = username.trim(),
                             password = password
                         )
@@ -522,11 +523,13 @@ private fun SiteCredentialDialog(
     )
 }
 
-internal fun normalizeCredentialHost(text: String): String? {
+internal fun normalizeCredentialOrigin(text: String): String? {
     val trimmed = text.trim()
     if (trimmed.isEmpty()) return null
     val withScheme = if (trimmed.contains("://")) trimmed else "https://$trimmed"
-    return withScheme.toHttpUrlOrNull()?.host?.lowercase()
+    val url = withScheme.toHttpUrlOrNull() ?: return null
+    if (!url.scheme.equals("https", ignoreCase = true)) return null
+    return url.originKey()
 }
 
 internal fun parseSpeedLimit(text: String): Long? {
