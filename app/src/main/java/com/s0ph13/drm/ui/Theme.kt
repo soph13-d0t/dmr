@@ -1,12 +1,16 @@
 package com.s0ph13.drm.ui
 
+import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import com.s0ph13.drm.data.AppTheme
 
 private val LightColors = lightColorScheme()
@@ -107,7 +111,7 @@ private val SunsetColors = lightColorScheme(
 
 /** Non-composable check used before the composition exists, such as the window background. */
 fun AppTheme.isDark(night: Boolean): Boolean = when (this) {
-    AppTheme.SYSTEM -> night
+    AppTheme.SYSTEM, AppTheme.DYNAMIC -> night
     AppTheme.LIGHT, AppTheme.SUNSET -> false
     AppTheme.DARK, AppTheme.AMOLED, AppTheme.OCEAN, AppTheme.FOREST -> true
 }
@@ -117,7 +121,7 @@ fun AppTheme.isDark(night: Boolean): Boolean = when (this) {
 fun AppTheme.isDark(): Boolean = isDark(isSystemInDarkTheme())
 
 fun AppTheme.colorScheme(night: Boolean): ColorScheme = when (this) {
-    AppTheme.SYSTEM -> if (night) DarkColors else LightColors
+    AppTheme.SYSTEM, AppTheme.DYNAMIC -> if (night) DarkColors else LightColors
     AppTheme.LIGHT -> LightColors
     AppTheme.DARK -> DarkColors
     AppTheme.AMOLED -> AmoledColors
@@ -127,12 +131,27 @@ fun AppTheme.colorScheme(night: Boolean): ColorScheme = when (this) {
 }
 
 /**
- * Non-composable preview scheme for swatches. [AppTheme.SYSTEM] resolves to light because
- * night mode is only available from a composition; pass [night] to [colorScheme] when needed.
+ * Non-composable preview scheme for swatches. [AppTheme.SYSTEM] and [AppTheme.DYNAMIC] resolve
+ * to light because night mode is only available from a composition; pass [night] to
+ * [colorScheme] when needed.
  */
 fun AppTheme.colorScheme(): ColorScheme = colorScheme(night = false)
 
+/** Resolves the active scheme, using wallpaper colors for [AppTheme.DYNAMIC] on Android 12+. */
+@Composable
+fun AppTheme.resolveColorScheme(): ColorScheme {
+    if (this == AppTheme.DYNAMIC && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        val context = LocalContext.current
+        return if (isSystemInDarkTheme()) {
+            dynamicDarkColorScheme(context)
+        } else {
+            dynamicLightColorScheme(context)
+        }
+    }
+    return colorScheme(isSystemInDarkTheme())
+}
+
 @Composable
 fun DrmTheme(theme: AppTheme, content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = theme.colorScheme(isSystemInDarkTheme()), content = content)
+    MaterialTheme(colorScheme = theme.resolveColorScheme(), content = content)
 }

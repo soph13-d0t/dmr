@@ -15,6 +15,12 @@ class ThemeCatalogTest {
     }
 
     @Test
+    fun dynamicFollowsNightMode() {
+        assertFalse(AppTheme.DYNAMIC.isDark(false))
+        assertTrue(AppTheme.DYNAMIC.isDark(true))
+    }
+
+    @Test
     fun fixedThemesReportExpectedDarkness() {
         assertFalse(AppTheme.LIGHT.isDark(true))
         assertFalse(AppTheme.SUNSET.isDark(true))

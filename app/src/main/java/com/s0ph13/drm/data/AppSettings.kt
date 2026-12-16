@@ -16,11 +16,12 @@ const val DEFAULT_AD_BLOCK_LIST_URL =
     "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts"
 
 /**
- * Catalogue of hand-authored UI themes. Each value maps to a fixed
+ * Catalogue of UI themes. Most values map to a fixed
  * [androidx.compose.material3.ColorScheme] in the UI layer; [SYSTEM] follows the device
- * light/dark setting and [AMOLED] uses pure black.
+ * light/dark setting, [DYNAMIC] uses wallpaper colors on Android 12+, and [AMOLED] uses pure
+ * black.
  */
-enum class AppTheme { SYSTEM, LIGHT, DARK, AMOLED, OCEAN, FOREST, SUNSET }
+enum class AppTheme { SYSTEM, LIGHT, DARK, AMOLED, OCEAN, FOREST, SUNSET, DYNAMIC }
 
 /** Actions that can be shown in the browser's quick-access rail. */
 enum class BrowserSidebarAction(val id: String, val label: String) {

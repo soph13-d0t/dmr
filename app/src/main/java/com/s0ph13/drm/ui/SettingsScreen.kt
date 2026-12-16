@@ -5,7 +5,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -424,6 +423,7 @@ private fun AppTheme.label(): String = when (this) {
     AppTheme.OCEAN -> "Ocean"
     AppTheme.FOREST -> "Forest"
     AppTheme.SUNSET -> "Sunset"
+    AppTheme.DYNAMIC -> "Dynamic"
 }
 
 @Composable
@@ -440,7 +440,7 @@ private fun ThemeRow(option: AppTheme, selected: Boolean, onClick: () -> Unit) {
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        ThemeSwatch(option.colorScheme(isSystemInDarkTheme()))
+        ThemeSwatch(option.resolveColorScheme())
         Spacer(Modifier.width(12.dp))
         Text(option.label(), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
         RadioButton(selected = selected, onClick = null)
