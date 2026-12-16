@@ -1,41 +1,34 @@
 # drm
 
-A small, modern download manager for Android.
+drm is a small, modern download manager for Android.
+
+## Screenshots
+
+| Browser | Downloads |
+|:---:|:---:|
+| [<img src="docs/screenshots/browser.png" width="320" alt="Browser">](docs/screenshots/browser.png) | [<img src="docs/screenshots/downloads.png" width="320" alt="Downloads">](docs/screenshots/downloads.png) |
 
 ## Features
-- Resumable downloads (HTTP `Range`), survives app restarts
-- Up to 3 parallel downloads, the rest queue
-- Pause / resume / retry / cancel / delete
-- Live speed and ETA per download and in the notification (smoothed)
-- Foreground service with aggregate progress notification
-- Share a link from any app into the manager
-- Open finished files via `FileProvider`
-- Choose the download folder (gear icon): any folder via the system picker, or the default Downloads
+
+- Resumable, queued downloads (up to 3 parallel, optional multi-connection) with pause/resume/retry, auto-resume after restarts and network drops
+- Live speed/ETA and an aggregate foreground-service notification
+- Built-in multi-tab browser with ad/popup blocking, incognito tabs, bookmarks, history, and media sniffing
+- Website Grabber for bulk-downloading links, images, video, and audio from a page
+- Share links into the app or open `http(s)` links via the system chooser; downloads reuse browser cookies
+- Search and filter downloads; choose the download folder; pick from light, dark, AMOLED, Ocean, Forest, Sunset, or Android 12+ dynamic wallpaper colors
 
 ## Stack
-Kotlin · Jetpack Compose (Material 3) · Room · OkHttp · Coroutines
+
+Kotlin · Jetpack Compose (Material 3) · Room (KSP) · OkHttp · Coroutines
 
 ## Build
-Requires JDK 17 and the Android SDK (API 35). Easiest: open the folder in Android Studio and run.
 
-Command line (generate the Gradle wrapper once):
+Requires JDK 17 and Android SDK 35 (min SDK 26). You can open the project in Android Studio, or build from the command line:
 
 ```bash
-gradle wrapper --gradle-version 8.9
-./gradlew assembleDebug
+gradle wrapper --gradle-version 8.14.9
+./gradlew assembleDebug   # build
+./gradlew test            # unit tests
 ```
 
-CI builds a debug APK on every push (`.github/workflows/build.yml`).
-
-## Layout
-```
-app/src/main/java/com/s0ph13/drm/
-  App.kt                  Application: DB, engine, notification channel
-  data/                   Room entity, DAO, database, settings (download folder)
-  download/DownloadEngine.kt   Download logic (resume, queue, pause)
-  download/DownloadService.kt  Foreground service + notification
-  ui/                     Compose screen, ViewModel, MainActivity
-```
-
-## roadmap
-- Ideas: auto-retry on reconnect, Wi-Fi-only option, segmented (multi-connection) downloads, Content-Disposition filenames.
+CI builds a debug APK on every push; `v*` tags produce a signed release (see [`.github/workflows/`](.github/workflows/)). Release signing and keystore setup: [docs/RELEASING.md](docs/RELEASING.md).
