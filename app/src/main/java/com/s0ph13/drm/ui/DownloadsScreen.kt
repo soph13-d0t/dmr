@@ -174,7 +174,7 @@ fun DownloadsScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Downloads") },
+                title = { Text("dmr") },
                 actions = {
                     Box {
                         IconButton(onClick = { showOverflow = true }) {
